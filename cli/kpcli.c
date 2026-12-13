@@ -190,11 +190,16 @@ static int cmd_testpage(int argc, char **argv)
     }
     const char *ip = argv[2];
     uint32_t fmt = KP_FMT_PWG;
+    int color = 0;
     if (argc > 3) {
         if (strcmp(argv[3], "pcl") == 0)
             fmt = KP_FMT_PCL5;
         else if (strcmp(argv[3], "urf") == 0)
             fmt = KP_FMT_URF;
+        else if (strcmp(argv[3], "urf-color") == 0) {
+            fmt = KP_FMT_URF;
+            color = 1;
+        }
     }
     int dpi = argc > 4 ? atoi(argv[4]) : 300;
 
@@ -211,16 +216,26 @@ static int cmd_testpage(int argc, char **argv)
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             int edge = x < 20 || y < 20 || x >= w - 20 || y >= h - 20;
-            int bar = (y % 400) < 40 && y > 200 && y < h - 200;
-            if (edge || bar) {
+            int band = (y % 400) < 60 && y > 200 && y < h - 200;
+            if (edge) {
                 unsigned char *p = rgba + ((size_t)y * w + x) * 4;
                 p[0] = p[1] = p[2] = 0;
+            } else if (band) {
+                /* 彩色模式下每条不同颜色，一眼能看出是彩色还是灰度 */
+                static const unsigned char cols[5][3] = {
+                    {255, 0, 0}, {0, 160, 0}, {0, 0, 255}, {0, 180, 200}, {200, 0, 200}
+                };
+                int idx = (y / 400) % 5;
+                unsigned char *p = rgba + ((size_t)y * w + x) * 4;
+                p[0] = cols[idx][0];
+                p[1] = cols[idx][1];
+                p[2] = cols[idx][2];
             }
         }
     }
 
     char err[192] = "";
-    int rc = kp_print_rgba(ip, KP_PORT_IPP_631, fmt, rgba, w, h, dpi, 1, 0,
+    int rc = kp_print_rgba(ip, KP_PORT_IPP_631, fmt, rgba, w, h, dpi, 1, 0, color,
                            err, sizeof err);
     printf("rc=%d %s\n", rc, err);
     free(rgba);
@@ -302,7 +317,7 @@ int main(int argc, char **argv)
                 "      kpcli scan-run <ip> [platen|adf|adf-duplex] [dpi] [outdir]\n"
                 "      kpcli print <ip> <文件> [mime]\n"
                 "      kpcli print-raw <ip> <文件> <PDF|PCL|POSTSCRIPT>\n"
-                "      kpcli testpage <ip> [pwg|pcl|urf] [dpi]\n"
+                "      kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi]\n"
                 "      kpcli urfdump <文件> [dpi]\n");
         return 1;
     }

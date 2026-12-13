@@ -338,8 +338,9 @@ class _PrintPageState extends State<PrintPage> {
               rgba: page.$1,
               width: page.$2,
               height: page.$3,
-              dpi: 200,
+              dpi: 300,
               duplex: 0,
+              color: _opts.color == ColorMode.color,
             );
             if (err != null) throw Exception(err);
             done++;
@@ -367,7 +368,7 @@ class _PrintPageState extends State<PrintPage> {
 
   /// 把一页渲染成 RGBA（200 dpi 等效）。
   Future<(Uint8List, int, int)?> _renderPage(int pageNo) async {
-    const dpi = 200.0;
+    const dpi = 300.0;
 
     if (_isImage) {
       final bytes = await File(_path!).readAsBytes();

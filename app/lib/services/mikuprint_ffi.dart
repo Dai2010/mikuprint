@@ -86,9 +86,9 @@ typedef _RawDart = int Function(Pointer<Utf8>, Pointer<Utf8>, int,
 typedef RawProbeResult = ({int rc, String model, int formats, int state, String stateMessage});
 
 typedef _PrintNative = Int32 Function(Pointer<Utf8>, Uint8, Uint32, Pointer<Uint8>,
-    Int32, Int32, Int32, Int32, Int32, Pointer<Utf8>, Int32);
+    Int32, Int32, Int32, Int32, Int32, Int32, Pointer<Utf8>, Int32);
 typedef _PrintDart = int Function(Pointer<Utf8>, int, int, Pointer<Uint8>,
-    int, int, int, int, int, Pointer<Utf8>, int);
+    int, int, int, int, int, int, Pointer<Utf8>, int);
 
 base class _ScannerCaps extends Struct {
   @Uint8()
@@ -368,6 +368,7 @@ class MikuPrintCore {
     int dpi = 600,
     int copies = 1,
     int duplex = 0,
+    bool color = false,
   }) {
     final ipn = ip.toNativeUtf8();
     final buf = calloc<Uint8>(rgba.length);
@@ -375,7 +376,7 @@ class MikuPrintCore {
     try {
       buf.asTypedList(rgba.length).setAll(0, rgba);
       final rc = _print(ipn, protocol, formats, buf, width, height, dpi,
-          copies, duplex, err.cast<Utf8>(), 256);
+          copies, duplex, color ? 1 : 0, err.cast<Utf8>(), 256);
       if (rc == 0) return null;
       final chars = <int>[];
       for (var i = 0; i < 255; i++) {

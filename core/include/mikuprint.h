@@ -160,10 +160,11 @@ int kp_scan_next(const char *ip, const char *job_path, const char *dir,
 
 /* Printing. rgba is width*height*4 bytes, 8 bits per channel.
  * protocol/formats come from the probed profile; the encoder is chosen from
- * what the device itself declared. Returns 0 on success. */
+ * what the device itself declared. color=1 只有 URF 支持（24 位 sRGB），
+ * 其它格式会按黑白抖动发送。Returns 0 on success. */
 int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
                   const uint8_t *rgba, int width, int height, int dpi,
-                  int copies, int duplex,
+                  int copies, int duplex, int color,
                   char *err, size_t errsz);
 
 /* Original file passthrough: PDF 之类设备自己会解析的文档，不做光栅化。

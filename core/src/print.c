@@ -21,8 +21,18 @@ static void put_le32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v >> 24);
 }
 
-/* Bayer 8x8 有序抖动：RGBA -> 1bpp，1 表示黑。 */
-static void rgba_to_1bpp(const uint8_t *rgba, int w, int h, uint8_t *bits)
+/* RGBA -> 8 位灰度。URF 直接用它，保留抗锯齿；其余格式再抖成 1bpp。 */
+static void rgba_to_gray(const uint8_t *rgba, int w, int h, uint8_t *gray)
+{
+    size_t n = (size_t)w * h;
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t *p = rgba + i * 4;
+        gray[i] = (uint8_t)((p[0] * 299 + p[1] * 587 + p[2] * 114) / 1000);
+    }
+}
+
+/* Bayer 8x8 有序抖动：灰度 -> 1bpp，1 表示黑。 */
+static void gray_to_1bpp(const uint8_t *gray, int w, int h, uint8_t *bits)
 {
     static const int bay[8][8] = {
         { 0, 32,  8, 40,  2, 34, 10, 42}, {48, 16, 56, 24, 50, 18, 58, 26},
@@ -34,11 +44,10 @@ static void rgba_to_1bpp(const uint8_t *rgba, int w, int h, uint8_t *bits)
     memset(bits, 0, (size_t)bpl * h);
 
     for (int y = 0; y < h; y++) {
-        const uint8_t *row = rgba + (size_t)y * w * 4;
+        const uint8_t *row = gray + (size_t)y * w;
         uint8_t *out = bits + (size_t)y * bpl;
         for (int x = 0; x < w; x++) {
-            /* 亮度近似，够用且快 */
-            int g = (row[x * 4] * 299 + row[x * 4 + 1] * 587 + row[x * 4 + 2] * 114) / 1000;
+            int g = row[x];
             int t = (bay[y & 7][x & 7] * 255) / 64;
             /* 用 <= 而不是 <：bay[0][0]=0 时阈值为 0，纯黑会被判成白点，
              * 黑色块里就会出现均匀白麻点。 */
@@ -166,13 +175,15 @@ static void put_be32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)v;
 }
 
-/* 一行编码到 out，返回字节数。out 至少 2*w+4 字节。 */
-static size_t urf_row(const uint8_t *bits, int w, uint8_t *out)
+/* 一行编码到 out，返回字节数。px 是每像素字节数（灰度 1，RGB 3）。
+ * out 至少 w*(px+1)+4 字节。 */
+static size_t urf_row(const uint8_t *row, int w, int px, uint8_t *out)
 {
-    int bpl = (w + 7) / 8;
+    static const uint8_t white[3] = {0xFF, 0xFF, 0xFF};
+
     int all_white = 1;
-    for (int i = 0; i < bpl; i++) {
-        if (bits[i]) {
+    for (int x = 0; x < w; x++) {
+        if (memcmp(row + (size_t)x * px, white, (size_t)px) != 0) {
             all_white = 0;
             break;
         }
@@ -185,26 +196,23 @@ static size_t urf_row(const uint8_t *bits, int w, uint8_t *out)
     size_t o = 0;
     int x = 0;
     while (x < w) {
-        int color = (bits[x >> 3] >> (7 - (x & 7))) & 1; /* 1 = 黑 */
+        const uint8_t *cur = row + (size_t)x * px;
         int run = 0;
-        while (x + run < w) {
-            int c2 = (bits[(x + run) >> 3] >> (7 - ((x + run) & 7))) & 1;
-            if (c2 != color)
-                break;
+        while (x + run < w &&
+               memcmp(row + (size_t)(x + run) * px, cur, (size_t)px) == 0)
             run++;
-        }
 
         /* 行尾整段白：用 0x80 收掉，比逐段写省字节 */
-        if (!color && x + run == w) {
+        if (memcmp(cur, white, (size_t)px) == 0 && x + run == w) {
             out[o++] = 0x80;
             break;
         }
 
-        uint8_t px = color ? 0x00 : 0xFF;
         while (run > 0) {
             int chunk = run > 128 ? 128 : run;
             out[o++] = (uint8_t)(chunk - 1);
-            out[o++] = px;
+            memcpy(out + o, cur, (size_t)px);
+            o += (size_t)px;
             run -= chunk;
             x += chunk;
         }
@@ -212,7 +220,10 @@ static size_t urf_row(const uint8_t *bits, int w, uint8_t *out)
     return o;
 }
 
-static size_t urf_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *out)
+/* bpp 8 = 灰度（px 1，colorspace 0），bpp 24 = sRGB（px 3，colorspace 1）。 */
+static size_t urf_encode(const uint8_t *plane, int w, int h, int dpi,
+                         int px, uint8_t bpp, uint8_t colorspace,
+                         kp_buf_t *out)
 {
     uint8_t fh[12];
     memcpy(fh, "UNIRAST", 7);
@@ -222,8 +233,8 @@ static size_t urf_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
 
     uint8_t ph[32];
     memset(ph, 0, sizeof ph);
-    ph[0] = 8; /* bpp */
-    ph[1] = 0; /* grayscale 8-bit */
+    ph[0] = bpp;
+    ph[1] = colorspace;
     ph[2] = 0; /* duplex: none */
     ph[3] = 3; /* quality */
     put_be32(ph + 12, (uint32_t)w);
@@ -231,8 +242,7 @@ static size_t urf_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
     put_be32(ph + 20, (uint32_t)dpi);
     kp_buf_add(out, ph, sizeof ph);
 
-    int bpl = (w + 7) / 8;
-    size_t cap = (size_t)w * 2 + 4;
+    size_t cap = (size_t)w * (size_t)(px + 1) + 4;
     uint8_t *row = malloc(cap);
     uint8_t *prev = malloc(cap);
     if (!row || !prev) {
@@ -245,7 +255,7 @@ static size_t urf_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
     int repeat = 0;
 
     for (int y = 0; y < h; y++) {
-        size_t len = urf_row(bits + (size_t)y * bpl, w, row);
+        size_t len = urf_row(plane + (size_t)y * w * px, w, px, row);
 
         if (prev_len && len == prev_len && memcmp(row, prev, len) == 0) {
             if (repeat < 255) {
@@ -295,15 +305,14 @@ int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height, in
     if (!path || !rgba || width <= 0 || height <= 0)
         return -1;
 
-    int bpl = (width + 7) / 8;
-    uint8_t *bits = calloc(1, (size_t)bpl * height);
-    if (!bits)
+    uint8_t *gray = malloc((size_t)width * height);
+    if (!gray)
         return -1;
-    rgba_to_1bpp(rgba, width, height, bits);
+    rgba_to_gray(rgba, width, height, gray);
 
     kp_buf_t out = {0};
-    size_t n = urf_encode(bits, width, height, dpi, &out);
-    free(bits);
+    size_t n = urf_encode(gray, width, height, dpi, 1, 8, 0, &out);
+    free(gray);
     if (!n) {
         kp_buf_free(&out);
         return -1;
@@ -388,7 +397,9 @@ static void learned_set(const char *ip, uint32_t fmt)
     g_learned[slot].fmt = fmt;
 }
 
-static int send_candidate(const char *ip, const cand_t *c, const uint8_t *bits,
+static int send_candidate(const char *ip, const cand_t *c,
+                          const uint8_t *bits, const uint8_t *gray,
+                          const uint8_t *rgb, int color,
                           int w, int h, int dpi, int copies, int duplex,
                           int *ipp_status, char *err, size_t errsz)
 {
@@ -399,8 +410,12 @@ static int send_candidate(const char *ip, const cand_t *c, const uint8_t *bits,
         int built = 0;
         if (c->fmt == KP_FMT_PWG)
             built = pwg_encode(bits, w, h, dpi, &doc) > 0;
-        else if (c->fmt == KP_FMT_URF)
-            built = urf_encode(bits, w, h, dpi, &doc) > 0;
+        else if (c->fmt == KP_FMT_URF) {
+            if (color && rgb)
+                built = urf_encode(rgb, w, h, dpi, 3, 24, 1, &doc) > 0;
+            else
+                built = urf_encode(gray, w, h, dpi, 1, 8, 0, &doc) > 0;
+        }
 
         if (!built) {
             if (err && errsz)
@@ -458,7 +473,7 @@ int kp_print_document(const char *ip, const char *mime,
 
 int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
                   const uint8_t *rgba, int width, int height, int dpi,
-                  int copies, int duplex, char *err, size_t errsz)
+                  int copies, int duplex, int color, char *err, size_t errsz)
 {
     if (err && errsz)
         err[0] = '\0';
@@ -471,11 +486,29 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
 
     int bpl = (width + 7) / 8;
     uint8_t *bits = calloc(1, (size_t)bpl * height);
-    if (!bits) {
+    uint8_t *gray = malloc((size_t)width * height);
+    if (!bits || !gray) {
+        free(bits);
+        free(gray);
         if (err && errsz) snprintf(err, errsz, "内存不足");
         return -1;
     }
-    rgba_to_1bpp(rgba, width, height, bits);
+    rgba_to_gray(rgba, width, height, gray);
+    gray_to_1bpp(gray, width, height, bits);
+
+    /* 彩色只有 URF 走得到，按需拆出 RGB 平面（A4 300dpi 约 26 MB）。 */
+    uint8_t *rgb = NULL;
+    if (color) {
+        rgb = malloc((size_t)width * height * 3);
+        if (rgb) {
+            size_t npx = (size_t)width * height;
+            for (size_t i = 0; i < npx; i++) {
+                rgb[i * 3 + 0] = rgba[i * 4 + 0];
+                rgb[i * 3 + 1] = rgba[i * 4 + 1];
+                rgb[i * 3 + 2] = rgba[i * 4 + 2];
+            }
+        }
+    }
 
     cand_t cands[8];
     int n = build_candidates(protocol, formats, cands);
@@ -498,8 +531,8 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
     for (int i = 0; i < n; i++) {
         int st = -1;
         char e[192] = "";
-        int r = send_candidate(ip, &cands[i], bits, width, height, dpi,
-                               copies, duplex, &st, e, sizeof e);
+        int r = send_candidate(ip, &cands[i], bits, gray, rgb, color, width, height,
+                               dpi, copies, duplex, &st, e, sizeof e);
         if (r == 0) {
             learned_set(ip, cands[i].fmt);
             rc = 0;
@@ -511,8 +544,8 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
             sleep(2);
             st = -1;
             e[0] = '\0';
-            r = send_candidate(ip, &cands[i], bits, width, height, dpi,
-                               copies, duplex, &st, e, sizeof e);
+            r = send_candidate(ip, &cands[i], bits, gray, rgb, color, width, height,
+                               dpi, copies, duplex, &st, e, sizeof e);
             if (r == 0) {
                 learned_set(ip, cands[i].fmt);
                 rc = 0;
@@ -530,5 +563,7 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
         snprintf(err, errsz, "%s", last);
 
     free(bits);
+    free(gray);
+    free(rgb);
     return rc;
 }
