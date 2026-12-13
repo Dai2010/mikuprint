@@ -111,6 +111,21 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
     return out->usable_protocols ? 0 : -2;
 }
 
+int kp_probe_ipp(const char *ip, int timeout_ms, kp_device_profile_t *out)
+{
+    if (!ip || !out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    snprintf(out->ip, sizeof out->ip, "%s", ip);
+    return kp_ipp_get_attributes(ip, timeout_ms, out);
+}
+
+int kp_probe_raw(const char *ip, const char *mdns_pdl, int timeout_ms,
+                 char *model, size_t model_sz, uint32_t *formats)
+{
+    return kp_raw9100_probe(ip, mdns_pdl, timeout_ms, model, model_sz, formats);
+}
+
 const char *kp_format_name(uint32_t bit)
 {
     switch (bit) {

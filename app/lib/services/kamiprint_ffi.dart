@@ -68,14 +68,28 @@ typedef _ScanDart = int Function(
 typedef _ProbeNative = Int32 Function(Pointer<_DiscoveredDevice>, Int32, Pointer<_DeviceProfile>);
 typedef _ProbeDart = int Function(Pointer<_DiscoveredDevice>, int, Pointer<_DeviceProfile>);
 
+typedef _IppNative = Int32 Function(Pointer<Utf8>, Int32, Pointer<_DeviceProfile>);
+typedef _IppDart = int Function(Pointer<Utf8>, int, Pointer<_DeviceProfile>);
+
+typedef _RawNative = Int32 Function(
+    Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Int32, Pointer<Uint32>);
+typedef _RawDart = int Function(
+    Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, int, Pointer<Uint32>);
+
+typedef RawProbeResult = ({int rc, String model, int formats});
+
 class KamiPrintCore {
   final DynamicLibrary _lib;
   late final _ScanDart _scan;
   late final _ProbeDart _probe;
+  late final _IppDart _probeIpp;
+  late final _RawDart _probeRaw;
 
   KamiPrintCore._(this._lib) {
     _scan = _lib.lookupFunction<_ScanNative, _ScanDart>('kp_scan_lan');
     _probe = _lib.lookupFunction<_ProbeNative, _ProbeDart>('kp_probe_device');
+    _probeIpp = _lib.lookupFunction<_IppNative, _IppDart>('kp_probe_ipp');
+    _probeRaw = _lib.lookupFunction<_RawNative, _RawDart>('kp_probe_raw');
   }
 
   /// 先按平台找随包 .so，再退回系统路径。
@@ -175,6 +189,76 @@ class KamiPrintCore {
       final core = KamiPrintCore.tryLoad();
       if (core == null) return null;
       return core.probeSync(dev, timeoutMs: timeoutMs);
+    });
+  }
+
+  /// 单独跑 IPP（631）探测，供界面逐条显示步骤。
+  PrinterProfile? ippProbeSync(String ip, {int timeoutMs = 4000}) {
+    final p = calloc<_DeviceProfile>();
+    final ipn = ip.toNativeUtf8();
+    try {
+      if (_probeIpp(ipn, timeoutMs, p) != 0) return null;
+      final r = p.ref;
+      final name = _str(r.ip, 46).isEmpty ? ip : ip;
+      return PrinterProfile(
+        ip: name,
+        rawName: _str(r.name, 128),
+        model: _str(r.model, 128),
+        uuid: _str(r.uuid, 64),
+        openPorts: PortMask.ipp631,
+        usableProtocols: PortMask.ipp631,
+        preferredProtocol: PortMask.ipp631,
+        formats: _decodeFormats(r.supportedFormats),
+        duplex: DuplexCapability.values[r.duplex.clamp(0, 2)],
+        color: ColorCapability.values[r.color.clamp(0, 2)],
+        status: _str(r.status, 192),
+        acceptingJobs: r.acceptingJobs != 0,
+      );
+    } finally {
+      calloc.free(p);
+      calloc.free(ipn);
+    }
+  }
+
+  /// 单独跑 9100 探测，返回型号与推断格式。
+  RawProbeResult rawProbeSync(String ip, {String mdnsPdl = '', int timeoutMs = 2500}) {
+    final model = calloc<Uint8>(160);
+    final pdl = mdnsPdl.toNativeUtf8();
+    final ipn = ip.toNativeUtf8();
+    final fmt = calloc<Uint32>();
+    try {
+      final rc = _probeRaw(ipn, pdl, timeoutMs, model.cast<Utf8>(), 160, fmt);
+      final chars = <int>[];
+      for (var i = 0; i < 159; i++) {
+        final c = model[i];
+        if (c == 0) break;
+        chars.add(c);
+      }
+      return (rc: rc, model: String.fromCharCodes(chars), formats: fmt.value);
+    } finally {
+      calloc.free(model);
+      calloc.free(pdl);
+      calloc.free(ipn);
+      calloc.free(fmt);
+    }
+  }
+
+  static Future<PrinterProfile?> ippInBackground(String ip, {int timeoutMs = 4000}) {
+    return Isolate.run(() {
+      final core = KamiPrintCore.tryLoad();
+      return core?.ippProbeSync(ip, timeoutMs: timeoutMs);
+    });
+  }
+
+  static Future<RawProbeResult> rawInBackground(
+    String ip, {
+    String mdnsPdl = '',
+    int timeoutMs = 2500,
+  }) {
+    return Isolate.run(() {
+      final core = KamiPrintCore.tryLoad();
+      if (core == null) return (rc: -1, model: '', formats: 0);
+      return core.rawProbeSync(ip, mdnsPdl: mdnsPdl, timeoutMs: timeoutMs);
     });
   }
 

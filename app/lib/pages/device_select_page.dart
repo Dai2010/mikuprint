@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/printer_device.dart';
+import '../models/probe_step.dart';
 import '../services/kamiprint_ffi.dart';
 import '../services/network_guard.dart';
 import '../theme/app_theme.dart';
@@ -17,7 +18,7 @@ class DeviceSelectPage extends StatefulWidget {
   State<DeviceSelectPage> createState() => _DeviceSelectPageState();
 }
 
-enum _Phase { idle, scanning, probing }
+enum _Phase { idle, scanning, probing, failed }
 
 class _DeviceSelectPageState extends State<DeviceSelectPage> {
   final KamiPrintCore? _core = KamiPrintCore.tryLoad();
@@ -26,6 +27,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
   _Phase _phase = _Phase.idle;
   String? _error;
   bool _failed = false;
+  List<ProbeStep> _steps = const [];
 
   /// 扫描上限：两分钟后判超时，避免无网段时一直转圈。
   static const _scanBudget = Duration(minutes: 2);
@@ -91,14 +93,27 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     });
   }
 
-  /// 阶段 2：用户点选后才探测协议与格式，631 与 9100 同步进行。
+  /// 阶段 2：用户点选后才探测。631 与 9100 同时进行，逐条打勾。
   Future<void> _probe(DiscoveredDevice dev) async {
-    setState(() => _phase = _Phase.probing);
+    setState(() {
+      _phase = _Phase.probing;
+      _steps = [
+        const ProbeStep('扫描端口 631 / 9100', status: StepStatus.done),
+        const ProbeStep('读取 IPP 属性 (631)', status: StepStatus.running),
+        const ProbeStep('探测 Raw 通道 (9100)', status: StepStatus.running),
+        ProbeStep('检测扫描单元',
+            status: dev.hasScanner ? StepStatus.done : StepStatus.pending),
+        const ProbeStep('汇总能力与格式', status: StepStatus.pending),
+      ];
+    });
+
     final core = _core;
-    PrinterProfile? profile;
+    PrinterProfile? ipp;
+    RawProbeResult? raw;
+
     if (core == null) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      profile = PrinterProfile(
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      ipp = PrinterProfile(
         ip: dev.ip,
         rawName: dev.rawName,
         model: dev.rawName,
@@ -109,24 +124,78 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         duplex: DuplexCapability.supported,
         color: dev.ip.endsWith('.110') ? ColorCapability.color : ColorCapability.mono,
       );
+      raw = (rc: dev.has9100 ? 0 : -1, model: '', formats: 0);
     } else {
       try {
-        profile = await KamiPrintCore.probeInBackground(dev)
-            .timeout(const Duration(seconds: 15));
+        final r = await Future.wait([
+          KamiPrintCore.ippInBackground(dev.ip),
+          KamiPrintCore.rawInBackground(dev.ip, mdnsPdl: dev.mdnsPdl),
+        ]).timeout(const Duration(seconds: 20));
+        ipp = r[0] as PrinterProfile?;
+        raw = r[1] as RawProbeResult;
       } on TimeoutException {
-        profile = null;
+        ipp = null;
+        raw = (rc: -1, model: '', formats: 0);
       }
     }
     if (!mounted) return;
-    setState(() => _phase = _Phase.idle);
 
-    if (profile == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('该设备未响应探测'), duration: Duration(seconds: 2)),
-      );
+    _setStep(1, ipp != null ? StepStatus.done : StepStatus.failed,
+        note: ipp?.rawName);
+    _setStep(2, (raw?.rc ?? -1) == 0 ? StepStatus.done : StepStatus.failed,
+        note: raw?.model);
+
+    if (dev.hasScanner) _setStep(3, StepStatus.done, note: '支持扫描');
+
+    final usable = (ipp != null ? PortMask.ipp631 : 0) |
+        ((raw?.rc ?? -1) == 0 ? PortMask.raw9100 : 0);
+
+    if (usable == 0) {
+      _setStep(4, StepStatus.failed);
+      setState(() => _phase = _Phase.failed);
       return;
     }
+
+    _setStep(4, StepStatus.done);
+
+    final formats = <String>{
+      ...?ipp?.formats,
+      ...decodeFormats(raw?.formats ?? 0),
+    }.toList();
+
+    final name = (ipp?.rawName.isNotEmpty ?? false)
+        ? ipp!.rawName
+        : (raw?.model.isNotEmpty ?? false)
+            ? raw!.model
+            : dev.rawName;
+
+    final profile = PrinterProfile(
+      ip: dev.ip,
+      rawName: name,
+      model: ipp?.model ?? raw?.model ?? '',
+      uuid: ipp?.uuid ?? dev.uuid,
+      openPorts: dev.openPorts,
+      usableProtocols: usable,
+      preferredProtocol: (usable & PortMask.ipp631) != 0
+          ? PortMask.ipp631
+          : PortMask.raw9100,
+      formats: formats,
+      duplex: ipp?.duplex ?? DuplexCapability.unknown,
+      color: ipp?.color ?? ColorCapability.unknown,
+      status: ipp?.status ?? '',
+      acceptingJobs: ipp?.acceptingJobs ?? true,
+      scanProtocols: dev.scanProtocols,
+    );
+
+    setState(() => _phase = _Phase.idle);
     await _showProfileSheet(profile);
+  }
+
+  void _setStep(int i, StepStatus status, {String? note}) {
+    if (i < 0 || i >= _steps.length) return;
+    setState(() {
+      _steps[i] = _steps[i].copyWith(status: status, note: note);
+    });
   }
 
   Future<void> _showProfileSheet(PrinterProfile p) async {
@@ -187,17 +256,27 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
                 ),
               ],
             ),
-          if (_phase != _Phase.idle)
+          if (_phase == _Phase.scanning)
             Container(
               color: Colors.black54,
               alignment: Alignment.center,
-              child: Column(
+              child: const Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const CircularProgressIndicator(color: KamiColors.primary),
-                  const SizedBox(height: 16),
-                  Text(_phase == _Phase.scanning ? '正在扫描局域网…' : '正在探测打印机…'),
+                  CircularProgressIndicator(color: KamiColors.primary),
+                  SizedBox(height: 16),
+                  Text('正在扫描局域网…'),
                 ],
+              ),
+            ),
+          if (_phase == _Phase.probing || _phase == _Phase.failed)
+            Container(
+              color: Colors.black87,
+              alignment: Alignment.center,
+              child: _StepPanel(
+                steps: _steps,
+                failed: _phase == _Phase.failed,
+                onRetry: () => setState(() => _phase = _Phase.idle),
               ),
             ),
         ],
@@ -253,7 +332,10 @@ class _EmptyState extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Text('设备未注册', style: TextStyle(fontSize: 17)),
+          const Text('未配置打印机', style: TextStyle(fontSize: 17)),
+          const SizedBox(height: 6),
+          const Text('请先添加打印机',
+              style: TextStyle(fontSize: 13, color: KamiColors.textSecondary)),
           const SizedBox(height: 24),
           Icon(Icons.print_outlined, size: 120, color: Colors.white.withOpacity(0.25)),
           const SizedBox(height: 24),
@@ -275,7 +357,106 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-/// 扫描失败 / 超时：停止牌样式的大图标 + 一句结论 + 重试。
+/// 逐条显示探测步骤：等待中与进行中都转圈，完成打绿勾，出错打红叉。
+class _StepPanel extends StatelessWidget {
+  final List<ProbeStep> steps;
+  final bool failed;
+  final VoidCallback onRetry;
+
+  const _StepPanel({
+    required this.steps,
+    required this.failed,
+    required this.onRetry,
+  });
+
+  Widget _leading(StepStatus s) {
+    switch (s) {
+      case StepStatus.pending:
+      case StepStatus.running:
+        return const SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(strokeWidth: 2, color: KamiColors.primary),
+        );
+      case StepStatus.done:
+        return const Icon(Icons.check_circle, size: 20, color: Color(0xFF3DD68C));
+      case StepStatus.failed:
+        return const Icon(Icons.cancel, size: 20, color: KamiColors.danger);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 320,
+      margin: const EdgeInsets.symmetric(horizontal: 24),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+      decoration: BoxDecoration(
+        color: KamiColors.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: KamiColors.divider),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            failed ? '配置失败' : '正在配置打印机',
+            style: TextStyle(
+              fontSize: 16,
+              color: failed ? KamiColors.danger : Colors.white,
+            ),
+          ),
+          const SizedBox(height: 16),
+          ...steps.map((s) => Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(width: 22, child: Center(child: _leading(s.status))),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            s.title,
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: s.status == StepStatus.pending
+                                  ? KamiColors.textSecondary
+                                  : Colors.white,
+                            ),
+                          ),
+                          if (s.note != null && s.note!.isNotEmpty)
+                            Text(
+                              s.note!,
+                              style: const TextStyle(
+                                  fontSize: 11, color: KamiColors.textSecondary),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              )),
+          if (failed)
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh, size: 18, color: KamiColors.primary),
+                label: const Text('重试', style: TextStyle(color: KamiColors.primary)),
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: KamiColors.primary, width: 1.5),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
 class _ScanFailedState extends StatelessWidget {
   final VoidCallback onRetry;
   final String? message;

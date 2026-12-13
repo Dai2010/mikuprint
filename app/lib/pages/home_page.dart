@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 import '../models/printer_device.dart';
 import '../theme/app_theme.dart';
 import 'device_select_page.dart';
+import 'print_page.dart';
 
-/// 首页：顶部设备卡 + 单一「打印」入口。
-/// 扫描已按需求并入打印流程，不再单列入口。
+/// 首页：顶部横向设备卡（最右是「添加打印机」），下面是打印与扫描两个入口。
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -36,29 +36,41 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  void _onPrintPressed() {
-    if (_current == null) {
+  void _onPrint() {
+    final dev = _current;
+    if (dev == null) {
       _openDeviceSheet();
       return;
     }
-    // TODO: 选文件 -> 按 preferredProtocol 与 formats 排序择一 -> 提交作业
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => PrintPage(printer: dev)),
+    );
+  }
+
+  void _onScan() {
+    final dev = _current;
+    if (dev == null) {
+      _openDeviceSheet();
+      return;
+    }
+    if (!dev.hasScanner) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('该设备没有扫描单元'), duration: Duration(seconds: 2)),
+      );
+      return;
+    }
+    // TODO: 扫描页（eSCL ScanJobs + 预览）
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('打印流程待接入'), duration: Duration(seconds: 1)),
+      const SnackBar(content: Text('扫描待接入'), duration: Duration(seconds: 1)),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final dev = _current;
     return Scaffold(
       appBar: AppBar(
         title: const Text('首页'),
         actions: [
-          IconButton(
-            tooltip: '选择设备',
-            icon: const Icon(Icons.print_outlined),
-            onPressed: _openDeviceSheet,
-          ),
           IconButton(
             tooltip: '设置',
             icon: const Icon(Icons.settings_outlined),
@@ -67,75 +79,126 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        padding: const EdgeInsets.only(bottom: 28),
         children: [
-          _DeviceCard(device: dev, onTap: _openDeviceSheet),
-          const SizedBox(height: 28),
-          _PrintEntry(enabled: dev != null, onTap: _onPrintPressed),
+          const SizedBox(height: 14),
+          SizedBox(height: 136, child: _buildDeviceStrip()),
+          const SizedBox(height: 26),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _MainEntry(
+                    asset: 'assets/icons/print.png',
+                    fallback: Icons.print,
+                    label: '打印',
+                    enabled: _current != null,
+                    onTap: _onPrint,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: _MainEntry(
+                    asset: 'assets/icons/scan.png',
+                    fallback: Icons.document_scanner_outlined,
+                    label: '扫描',
+                    enabled: _current?.hasScanner ?? false,
+                    onTap: _onScan,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
+
+  Widget _buildDeviceStrip() {
+    final count = _devices.length + 1; // 最后一张是「添加打印机」
+    return ListView.separated(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      itemCount: count,
+      separatorBuilder: (_, __) => const SizedBox(width: 12),
+      itemBuilder: (_, i) {
+        if (i == _devices.length) {
+          return _AddPrinterCard(onTap: _openDeviceSheet);
+        }
+        final d = _devices[i];
+        return _PrinterCard(
+          device: d,
+          selected: i == _active,
+          onTap: () => setState(() => _active = i),
+          onLongPress: () {},
+        );
+      },
+    );
+  }
 }
 
-class _DeviceCard extends StatelessWidget {
-  final PrinterProfile? device;
+class _PrinterCard extends StatelessWidget {
+  final PrinterProfile device;
+  final bool selected;
   final VoidCallback onTap;
+  final VoidCallback onLongPress;
 
-  const _DeviceCard({required this.device, required this.onTap});
+  const _PrinterCard({
+    required this.device,
+    required this.selected,
+    required this.onTap,
+    required this.onLongPress,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final d = device;
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       borderRadius: BorderRadius.circular(14),
       child: Container(
-        padding: const EdgeInsets.all(18),
+        width: 210,
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: KamiColors.card,
+          color: selected ? KamiColors.cardSelected : KamiColors.card,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: KamiColors.divider),
+          border: Border.all(
+            color: selected ? KamiColors.primary : KamiColors.divider,
+            width: selected ? 1.6 : 1,
+          ),
         ),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(
-              d == null ? Icons.print_disabled : Icons.print,
-              size: 46,
-              color: d == null ? Colors.white24 : Colors.white70,
+            Row(
+              children: [
+                Icon(Icons.print,
+                    size: 30,
+                    color: selected ? KamiColors.primary : Colors.white54),
+                const Spacer(),
+                if (device.hasScanner)
+                  const Icon(Icons.document_scanner_outlined,
+                      size: 16, color: KamiColors.textSecondary),
+              ],
             ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    d?.displayName ?? '未选择设备',
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    d?.ip ?? '点击从局域网添加打印机',
-                    style: const TextStyle(color: KamiColors.textSecondary, fontSize: 13),
-                  ),
-                  if (d != null) ...[
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        _Tag(text: d.colorLabel),
-                        const SizedBox(width: 8),
-                        _Tag(text: d.duplexLabel),
-                        if (d.problemLabel.isNotEmpty) ...[
-                          const SizedBox(width: 8),
-                          _Tag(text: d.problemLabel, warn: true),
-                        ],
-                      ],
-                    ),
-                  ],
-                ],
+            const Spacer(),
+            Text(
+              device.displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              device.ip,
+              style: const TextStyle(fontSize: 12, color: KamiColors.textSecondary),
+            ),
+            if (device.problemLabel.isNotEmpty)
+              Text(
+                device.problemLabel,
+                style: const TextStyle(fontSize: 11, color: KamiColors.warn),
               ),
-            ),
-            const Icon(Icons.chevron_right, color: KamiColors.textSecondary),
           ],
         ),
       ),
@@ -143,36 +206,51 @@ class _DeviceCard extends StatelessWidget {
   }
 }
 
-class _Tag extends StatelessWidget {
-  final String text;
-  final bool warn;
+class _AddPrinterCard extends StatelessWidget {
+  final VoidCallback onTap;
 
-  const _Tag({required this.text, this.warn = false});
+  const _AddPrinterCard({required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: warn ? KamiColors.warn.withOpacity(0.16) : Colors.white.withOpacity(0.06),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 11,
-          color: warn ? KamiColors.warn : KamiColors.textSecondary,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        width: 150,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: KamiColors.divider),
+        ),
+        child: const Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.add, size: 32, color: KamiColors.textSecondary),
+            SizedBox(height: 8),
+            Text('添加打印机',
+                style: TextStyle(fontSize: 13, color: KamiColors.textSecondary)),
+          ],
         ),
       ),
     );
   }
 }
 
-class _PrintEntry extends StatelessWidget {
+/// 主入口卡：优先用 assets/icons 下的图，没有就退回 Material 图标。
+class _MainEntry extends StatelessWidget {
+  final String asset;
+  final IconData fallback;
+  final String label;
   final bool enabled;
   final VoidCallback onTap;
 
-  const _PrintEntry({required this.enabled, required this.onTap});
+  const _MainEntry({
+    required this.asset,
+    required this.fallback,
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -180,7 +258,7 @@ class _PrintEntry extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 34),
+        padding: const EdgeInsets.symmetric(vertical: 30),
         decoration: BoxDecoration(
           color: KamiColors.card,
           borderRadius: BorderRadius.circular(16),
@@ -188,17 +266,24 @@ class _PrintEntry extends StatelessWidget {
         ),
         child: Column(
           children: [
-            Icon(
-              Icons.print,
-              size: 56,
-              color: enabled ? KamiColors.primary : Colors.white24,
+            SizedBox(
+              height: 64,
+              child: Image.asset(
+                asset,
+                errorBuilder: (_, __, ___) => Icon(
+                  fallback,
+                  size: 56,
+                  color: enabled ? KamiColors.primary : Colors.white24,
+                ),
+              ),
             ),
             const SizedBox(height: 12),
-            const Text('打印', style: TextStyle(fontSize: 17)),
-            const SizedBox(height: 4),
-            const Text(
-              '文档 · 照片',
-              style: TextStyle(fontSize: 12, color: KamiColors.textSecondary),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 17,
+                color: enabled ? Colors.white : Colors.white38,
+              ),
             ),
           ],
         ),
