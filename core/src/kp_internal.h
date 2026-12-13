@@ -38,6 +38,8 @@ int  kp_tcp_connect(const char *ip, int port, int timeout_ms);
 int  kp_tcp_send_all(int fd, const void *data, size_t n);
 /* Reads until EOF or timeout; returns bytes read or -1. */
 long kp_tcp_read_all(int fd, kp_buf_t *out, int timeout_ms);
+/* 同上，但收到 Content-Length / chunked 结尾就返回，不等 keep-alive 断开。 */
+long kp_tcp_read_http(int fd, kp_buf_t *out, int timeout_ms);
 
 /* MD5 (RFC 1321). */
 void kp_md5(const void *data, size_t n, unsigned char out[16]);

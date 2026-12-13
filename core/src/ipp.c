@@ -88,7 +88,7 @@ static int http_post(const char *ip, int port, const char *path,
     }
 
     kp_buf_t raw = {0};
-    kp_tcp_read_all(fd, &raw, timeout_ms);
+    kp_tcp_read_http(fd, &raw, timeout_ms);
     close(fd);
 
     if (!raw.p) {

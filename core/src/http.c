@@ -83,7 +83,10 @@ static int response_complete(const char *raw, size_t len)
     return done;
 }
 
-static void read_response(int fd, kp_buf_t *raw, int timeout_ms)
+/* 读到响应自己声明的结尾就停：有 Content-Length 就等够那么多字节，
+ * chunked 就等结尾块。打印机普遍 keep-alive，不自己判完就会一直等到
+ * 超时 —— IPP 一单能白等满 8 秒才返回。 */
+long kp_tcp_read_http(int fd, kp_buf_t *out, int timeout_ms)
 {
     long long deadline = kp_now_ms() + timeout_ms;
     char tmp[8192];
@@ -97,11 +100,17 @@ static void read_response(int fd, kp_buf_t *raw, int timeout_ms)
         ssize_t r = recv(fd, tmp, sizeof tmp, 0);
         if (r <= 0)
             break;
-        if (kp_buf_add(raw, tmp, (size_t)r) < 0)
+        if (kp_buf_add(out, tmp, (size_t)r) < 0)
             break;
-        if (response_complete(raw->p, raw->len))
+        if (response_complete(out->p, out->len))
             break;
     }
+    return (long)out->len;
+}
+
+static void read_response(int fd, kp_buf_t *raw, int timeout_ms)
+{
+    kp_tcp_read_http(fd, raw, timeout_ms);
 }
 
 int kp_http_request(const char *ip, int port, const char *method, const char *path,
