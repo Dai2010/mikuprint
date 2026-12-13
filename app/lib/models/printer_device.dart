@@ -8,6 +8,7 @@ class PortMask {
   static const none = 0;
   static const ipp631 = 1 << 0;
   static const raw9100 = 1 << 1;
+  static const http = 1 << 2;
 }
 
 /// 阶段 1：局域网扫描结果，一个 IP 一条。
@@ -34,6 +35,9 @@ class DiscoveredDevice {
 
   /// 有扫描单元才在列表里挂「扫描」标记。
   bool get hasScanner => scanProtocols != 0;
+
+  /// 有 631 或 9100 才算能打印；只有 eSCL 的独立扫描仪不满足。
+  bool get hasPrinter => has631 || has9100;
 
   /// 扫不出名字就显示「未命名设备」。
   String get displayName => rawName.trim().isEmpty ? '未命名设备' : rawName.trim();
@@ -88,6 +92,9 @@ class PrinterProfile {
   });
 
   bool get hasScanner => scanProtocols != 0;
+
+  bool get hasPrinter =>
+      (usableProtocols & (PortMask.ipp631 | PortMask.raw9100)) != 0;
 
   /// IPP printer-state: 3 空闲 / 4 打印中 / 5 停止；休眠靠状态消息判断。
   String get runState {

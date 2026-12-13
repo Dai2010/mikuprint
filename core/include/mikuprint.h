@@ -21,7 +21,8 @@ extern "C" {
 enum {
     KP_PORT_NONE     = 0,
     KP_PORT_IPP_631  = 1 << 0,
-    KP_PORT_RAW_9100 = 1 << 1
+    KP_PORT_RAW_9100 = 1 << 1,
+    KP_PORT_HTTP     = 1 << 2   /* 只为发现「只有扫描单元」的设备 */
 };
 
 enum {

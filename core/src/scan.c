@@ -42,7 +42,9 @@ static void scan_window(kp_target_t *t, int cnt, int timeout_ms,
 
         if (connect(fd, (struct sockaddr *)&sa, sizeof sa) == 0) {
             slots[t[i].slot].open_ports |=
-                (t[i].port == 631) ? KP_PORT_IPP_631 : KP_PORT_RAW_9100;
+                (t[i].port == 631) ? KP_PORT_IPP_631
+                : (t[i].port == 9100) ? KP_PORT_RAW_9100
+                                      : KP_PORT_HTTP;
             close(fd);
             continue;
         }
@@ -73,7 +75,9 @@ static void scan_window(kp_target_t *t, int cnt, int timeout_ms,
             socklen_t el = sizeof err;
             if (getsockopt(fds[k].fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0)
                 slots[t[idx[k]].slot].open_ports |=
-                    (t[idx[k]].port == 631) ? KP_PORT_IPP_631 : KP_PORT_RAW_9100;
+                    (t[idx[k]].port == 631) ? KP_PORT_IPP_631
+                    : (t[idx[k]].port == 9100) ? KP_PORT_RAW_9100
+                                               : KP_PORT_HTTP;
             close(fds[k].fd);
             fds[k].fd = -1;
             remaining--;
@@ -109,11 +113,12 @@ int kp_scan_lan(const char *subnet, int timeout_ms,
     for (int h = 1; h <= KP_HOSTS; h++)
         kp_ip4_format(net | (uint32_t)h, slots[h - 1].ip, sizeof slots[h - 1].ip);
 
-    static kp_target_t targets[KP_HOSTS * 2];
+    static kp_target_t targets[KP_HOSTS * 3];
     int nt = 0;
     for (int h = 1; h <= KP_HOSTS; h++) {
         targets[nt++] = (kp_target_t){net | (uint32_t)h, 631, h - 1};
         targets[nt++] = (kp_target_t){net | (uint32_t)h, 9100, h - 1};
+        targets[nt++] = (kp_target_t){net | (uint32_t)h, 80, h - 1};
     }
 
     for (int b = 0; b < nt; b += KP_WINDOW) {
@@ -133,9 +138,15 @@ int kp_scan_lan(const char *subnet, int timeout_ms,
             continue;
         if (kept >= max)
             break;
+
+        int printerish = slots[i].open_ports & (KP_PORT_IPP_631 | KP_PORT_RAW_9100);
+        /* 有打印端口给足时间；只有 80 的多半是网页设备，缩短超时。 */
+        uint8_t sc = kp_scanner_probe(slots[i].ip, printerish ? 900 : 600);
+        if (!printerish && !sc)
+            continue; /* 既不能打印也不能扫描，丢掉 */
+
         out[kept] = slots[i];
-        /* 只读 GET，不会让扫描仪走纸；443 优先，失败降级到 80。 */
-        out[kept].scan_protocols |= kp_scanner_probe(out[kept].ip, 900);
+        out[kept].scan_protocols |= sc;
         kept++;
         if (fn)
             fn(kept, kept, ud);

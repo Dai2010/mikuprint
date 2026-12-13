@@ -150,7 +150,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     final usable = (ipp != null ? PortMask.ipp631 : 0) |
         ((raw?.rc ?? -1) == 0 ? PortMask.raw9100 : 0);
 
-    if (usable == 0) {
+    if (usable == 0 && dev.scanProtocols == 0) {
       _setStep(4, StepStatus.failed);
       setState(() => _phase = _Phase.failed);
       return;

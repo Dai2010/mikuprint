@@ -42,6 +42,12 @@ class _HomePageState extends State<HomePage> {
       _openDeviceSheet();
       return;
     }
+    if (!dev.hasPrinter) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('该设备不支持打印'), duration: Duration(seconds: 2)),
+      );
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => PrintPage(printer: dev)),
     );
@@ -95,16 +101,16 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  /// 选中的设备没有扫描单元时，扫描入口整个不显示。
+  /// 没有扫描单元就不显示扫描；只有扫描单元的独立扫描仪则把打印禁用。
   Widget _buildEntries() {
     final dev = _current;
-    final showScan = dev == null || dev.hasScanner;
+    final showScan = dev?.hasScanner ?? false;
 
     final printEntry = _MainEntry(
       asset: 'assets/icons/print_hero.png',
       fallback: Icons.print,
       label: '打印',
-      enabled: dev != null,
+      enabled: dev?.hasPrinter ?? false,
       onTap: _onPrint,
     );
 
