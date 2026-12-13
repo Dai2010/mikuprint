@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -6,10 +7,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+import '../models/paper.dart';
 import '../models/print_options.dart';
 import '../services/mikuprint_ffi.dart';
 import '../models/printer_device.dart';
 import '../services/duplex_planner.dart';
+import '../services/page_layout.dart';
+import 'page_select_page.dart';
 import '../theme/app_theme.dart';
 
 /// 打印页：上面预览，中间打印机名，底部绿色长条。
@@ -31,6 +35,16 @@ class _PrintPageState extends State<PrintPage> {
   final Set<int> _selected = {};
   PrintOptions _opts = const PrintOptions();
 
+  /// 页面选择的缩略图：按页码缓存 Future，避免每次 build 重渲染。
+  final Map<int, Future<ui.Image?>> _thumbs = {};
+
+  /// 拼版用到的单页位图，键为「页码@目标宽」。
+  final Map<String, Future<ui.Image?>> _pageCache = {};
+
+  /// 预览图缓存：键变化才重渲染。
+  String? _previewKey;
+  Future<ui.Image?>? _previewFuture;
+
   bool _sending = false;
   double _progress = 0;
   String _stage = '';
@@ -40,8 +54,61 @@ class _PrintPageState extends State<PrintPage> {
 
   @override
   void dispose() {
+    disposeAll();
     _doc?.dispose();
     super.dispose();
+  }
+
+  /// 打开新文件时把旧缩略图与单页缓存扔掉。
+  void _clearThumbs() {
+    for (final f in _thumbs.values) {
+      f.then((img) => img?.dispose());
+    }
+    _thumbs.clear();
+    for (final f in _pageCache.values) {
+      f.then((img) => img?.dispose());
+    }
+    _pageCache.clear();
+    _previewKey = null;
+    _previewFuture = null;
+  }
+
+  void disposeAll() {
+    for (final f in _thumbs.values) f.then((i) => i?.dispose());
+    for (final f in _pageCache.values) f.then((i) => i?.dispose());
+    _thumbs.clear();
+    _pageCache.clear();
+  }
+
+  /// 单页缩略图。PDF 走 pdfium 小尺寸渲染，图片直接缩。
+  Future<ui.Image?> _thumbFor(int pageNo) async {
+    const w = 132;
+    if (_isImage) {
+      final bytes = await File(_path!).readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: w);
+      final frame = await codec.getNextFrame();
+      return frame.image;
+    }
+    final doc = _doc;
+    if (doc == null || pageNo < 1 || pageNo > doc.pages.length) return null;
+    final page = doc.pages[pageNo - 1];
+    final h = (page.height / page.width * w).round().clamp(1, 400);
+    final img = await page.render(
+      width: w,
+      height: h,
+      fullWidth: page.width,
+      fullHeight: page.height,
+    );
+    if (img == null) return null;
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      img.pixels,
+      img.width,
+      img.height,
+      ui.PixelFormat.rgba8888,
+      completer.complete,
+    );
+    return completer.future;
   }
 
   Future<void> _pickFile() async {
@@ -55,6 +122,7 @@ class _PrintPageState extends State<PrintPage> {
     final lower = path.toLowerCase();
     if (!lower.endsWith('.pdf')) {
       if (!mounted) return;
+      _clearThumbs();
       setState(() {
         _doc?.dispose();
         _doc = null;
@@ -74,6 +142,7 @@ class _PrintPageState extends State<PrintPage> {
       doc.dispose();
       return;
     }
+    _clearThumbs();
     setState(() {
       _doc?.dispose();
       _doc = doc;
@@ -91,81 +160,22 @@ class _PrintPageState extends State<PrintPage> {
 
   Future<void> _openPagePicker() async {
     if (_pageCount == 0) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: MikuColors.card,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) {
-          final all = _selected.length == _pageCount;
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Text('页面选择', style: TextStyle(fontSize: 17)),
-                      const Spacer(),
-                      TextButton(
-                        onPressed: () {
-                          setSheet(() {
-                            if (all) {
-                              _selected.clear();
-                            } else {
-                              _selected
-                                ..clear()
-                                ..addAll(List.generate(_pageCount, (i) => i + 1));
-                            }
-                          });
-                          setState(() {});
-                        },
-                        child: Text(all ? '清空' : '全选'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: List.generate(_pageCount, (i) {
-                      final n = i + 1;
-                      final on = _selected.contains(n);
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(8),
-                        onTap: () {
-                          setSheet(() {
-                            on ? _selected.remove(n) : _selected.add(n);
-                          });
-                          setState(() {});
-                        },
-                        child: Container(
-                          width: 46,
-                          height: 40,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: on ? MikuColors.primary.withOpacity(0.18) : Colors.white10,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: on ? MikuColors.primary : Colors.transparent,
-                            ),
-                          ),
-                          child: Text('$n', style: const TextStyle(fontSize: 14)),
-                        ),
-                      );
-                    }),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
+    final picked = await Navigator.of(context).push<Set<int>>(
+      MaterialPageRoute(
+        builder: (_) => PageSelectPage(
+          pageCount: _pageCount,
+          initial: _selected,
+          thumbs: _thumbs,
+          loadThumb: _thumbFor,
+        ),
       ),
     );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _selected
+        ..clear()
+        ..addAll(picked);
+    });
   }
 
   // ---------- 右侧：设置 ----------
@@ -196,6 +206,20 @@ class _PrintPageState extends State<PrintPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text('设置', style: TextStyle(fontSize: 17)),
+                  const SizedBox(height: 16),
+                  _label('纸型'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: PaperSize.values.map((p) {
+                      final on = _opts.paper == p;
+                      return ChoiceChip(
+                        label: Text(p.label),
+                        selected: on,
+                        onSelected: (_) => update(_opts.copyWith(paper: p)),
+                      );
+                    }).toList(),
+                  ),
                   const SizedBox(height: 16),
                   _label('色彩'),
                   SegmentedButton<ColorMode>(
@@ -238,7 +262,12 @@ class _PrintPageState extends State<PrintPage> {
                       return ChoiceChip(
                         label: Text('$n 页'),
                         selected: on,
-                        onSelected: (_) => update(_opts.copyWith(pagesPerSheet: n)),
+                        onSelected: (_) => update(_opts.copyWith(
+                          pagesPerSheet: n,
+                          sides: n > 1 && _opts.sides == SidesMode.manualDuplex
+                              ? SidesMode.simplex
+                              : _opts.sides,
+                        )),
                       );
                     }).toList(),
                   ),
@@ -250,9 +279,13 @@ class _PrintPageState extends State<PrintPage> {
                             ButtonSegment(value: SidesMode.simplex, label: Text('单面')),
                             ButtonSegment(value: SidesMode.autoDuplex, label: Text('自动双面')),
                           ]
-                        : const [
-                            ButtonSegment(value: SidesMode.simplex, label: Text('单面')),
-                            ButtonSegment(value: SidesMode.manualDuplex, label: Text('手动双面')),
+                        : [
+                            const ButtonSegment(value: SidesMode.simplex, label: Text('单面')),
+                            ButtonSegment(
+                              value: SidesMode.manualDuplex,
+                              label: const Text('手动双面'),
+                              enabled: _opts.pagesPerSheet <= 1,
+                            ),
                           ],
                     selected: {
                       supportsDuplex && _opts.sides == SidesMode.manualDuplex
@@ -278,10 +311,7 @@ class _PrintPageState extends State<PrintPage> {
   }
 
   String _manualHint() {
-    final pages = _selected.isEmpty
-        ? List<int>.generate(_pageCount, (i) => i + 1)
-        : (_selected.toList()..sort());
-    final plan = planManualDuplex(pages);
+    final plan = planManualDuplex(_pagesToPrint);
     return plan.hint;
   }
 
@@ -301,10 +331,16 @@ class _PrintPageState extends State<PrintPage> {
       return;
     }
 
-    final pages = _selected.isEmpty
-        ? List<int>.generate(_pageCount, (i) => i + 1)
-        : (_selected.toList()..sort());
-    final plan = _opts.sides == SidesMode.manualDuplex ? planManualDuplex(pages) : null;
+    final pages = _pagesToPrint;
+    if (pages.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先选择页面'), duration: Duration(seconds: 2)),
+      );
+      return;
+    }
+    // 拼版时「一张纸」才是双面的单位，手动双面的翻纸顺序不适用。
+    final manual = _opts.pagesPerSheet <= 1 && _opts.sides == SidesMode.manualDuplex;
+    final plan = manual ? planManualDuplex(pages) : null;
 
     setState(() {
       _sending = true;
@@ -315,31 +351,36 @@ class _PrintPageState extends State<PrintPage> {
 
     try {
       final passes = <List<int>>[
-        if (plan != null && plan.needsSecondPass) plan.frontPass.whereType<int>().toList() else pages,
-        if (plan != null && plan.needsSecondPass) plan.backPass.whereType<int>().toList(),
+        if (plan != null && plan.needsSecondPass)
+          plan.frontPass.whereType<int>().toList()
+        else
+          pages,
+        if (plan != null && plan.needsSecondPass)
+          plan.backPass.whereType<int>().toList(),
       ];
 
-      final total = passes.fold<int>(0, (a, b) => a + b.length) * _opts.copies;
+      final perPass = [for (final p in passes) _sheetsOf(p)];
+      final total = perPass.fold<int>(0, (a, s) => a + s.length) * _opts.copies;
       var done = 0;
 
-      for (var pass = 0; pass < passes.length; pass++) {
+      for (var pass = 0; pass < perPass.length; pass++) {
         if (pass > 0) {
           setState(() => _stage = '请把纸叠原样放回，继续打背面');
           await Future<void>.delayed(const Duration(seconds: 2));
         }
-        for (final pageNo in passes[pass]) {
+        for (final sheet in perPass[pass]) {
           if (mounted) {
             setState(() {
-              _stage = '渲染第 $pageNo 页';
+              _stage = '排版 ${sheet.join('/')}';
               _progress = (done + 0.05) / total;
             });
           }
-          final page = await _renderPage(pageNo);
-          if (page == null) continue;
+          final raster = await _renderSheet(sheet);
+          if (raster == null) continue;
           for (var c = 0; c < _opts.copies; c++) {
             if (mounted) {
               setState(() {
-                _stage = '发送第 $pageNo 页';
+                _stage = '发送第 ${done + 1}/$total 张';
                 _progress = (done + 0.6) / total;
               });
             }
@@ -347,9 +388,9 @@ class _PrintPageState extends State<PrintPage> {
               ip: widget.printer.ip,
               protocol: widget.printer.preferredProtocol,
               formats: _formatsMask(),
-              rgba: page.$1,
-              width: page.$2,
-              height: page.$3,
+              rgba: raster.$1,
+              width: raster.$2,
+              height: raster.$3,
               dpi: 300,
               duplex: 0,
               color: _opts.color == ColorMode.color,
@@ -379,37 +420,105 @@ class _PrintPageState extends State<PrintPage> {
     }
   }
 
-  /// 把一页渲染成 RGBA（200 dpi 等效）。
-  Future<(Uint8List, int, int)?> _renderPage(int pageNo) async {
-    const dpi = 300.0;
+  /// 选中的页码（升序）。空集就是「一页都没选」，不再当作全选。
+  List<int> get _pagesToPrint => _selected.toList()..sort();
 
-    if (_isImage) {
-      final bytes = await File(_path!).readAsBytes();
-      final probe = await ui.instantiateImageCodec(bytes);
-      final src = (await probe.getNextFrame()).image;
-      final w = (8.27 * dpi).round();
-      final scale = w / src.width;
-      final h = (src.height * scale).round();
-      final codec = await ui.instantiateImageCodec(bytes, targetWidth: w, targetHeight: h);
-      final img = (await codec.getNextFrame()).image;
-      final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (data == null) return null;
-      return (data.buffer.asUint8List(), img.width, img.height);
+  /// 把一组页按每面页数切成「张」。
+  List<List<int>> _sheetsOf(List<int> pages) {
+    final per = _opts.pagesPerSheet <= 0 ? 1 : _opts.pagesPerSheet;
+    final out = <List<int>>[];
+    for (var i = 0; i < pages.length; i += per) {
+      out.add(pages.sublist(i, i + per > pages.length ? pages.length : i + per));
+    }
+    return out;
+  }
+
+  /// 单页渲染成 ui.Image，宽度取目标像素（缓存按 100 px 归档）。
+  /// 超过 800 px 的按需现渲现弃，不留在缓存里。
+  Future<ui.Image?> _pageImage(int pageNo, int targetW) {
+    final bucket = (targetW / 100).ceil() * 100;
+    final key = '$pageNo@$bucket';
+    if (bucket >= 800) return _renderPageImage(pageNo, bucket);
+    return _pageCache.putIfAbsent(key, () => _renderPageImage(pageNo, bucket));
+  }
+
+  Future<ui.Image?> _renderPageImage(int pageNo, int bucket) async {
+      if (_isImage) {
+        final bytes = await File(_path!).readAsBytes();
+        final codec = await ui.instantiateImageCodec(bytes, targetWidth: bucket);
+        return (await codec.getNextFrame()).image;
+      }
+      final doc = _doc;
+      if (doc == null || pageNo < 1 || pageNo > doc.pages.length) return null;
+      final page = doc.pages[pageNo - 1];
+      final w = bucket;
+      final h = (page.height / page.width * w).round().clamp(1, 20000);
+      final img = await page.render(
+        width: w,
+        height: h,
+        fullWidth: page.width,
+        fullHeight: page.height,
+      );
+      if (img == null) return null;
+      final completer = Completer<ui.Image>();
+      ui.decodeImageFromPixels(
+        img.pixels,
+        img.width,
+        img.height,
+        ui.PixelFormat.rgba8888,
+        completer.complete,
+      );
+      return completer.future;
+  }
+
+  /// 把一组页拼到一张纸上（预览与出墨共用这一套几何）。
+  Future<ui.Image?> _composeSheet(List<int> group, int w, int h,
+      {bool forPrint = false}) async {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()));
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+      Paint()..color = const Color(0xFFFFFFFF),
+    );
+
+    final used = <ui.Image>[];
+    final cells = SheetLayout.cells(Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), group.length);
+    for (var i = 0; i < group.length && i < cells.length; i++) {
+      final cell = cells[i];
+      final img = await _pageImage(group[i], cell.width.round());
+      if (img == null) continue;
+      final src = Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble());
+      canvas.drawImageRect(
+        img,
+        src,
+        SheetLayout.fit(Size(img.width.toDouble(), img.height.toDouble()), cell),
+        Paint()
+          ..filterQuality = FilterQuality.medium
+          ..isAntiAlias = true,
+      );
+      // 出墨路径的大图不进缓存，等整张画完再放，避免整份文档堆在内存里。
+      if (forPrint) used.add(img);
     }
 
-    final doc = _doc;
-    if (doc == null || pageNo < 1 || pageNo > doc.pages.length) return null;
-    final page = doc.pages[pageNo - 1];
-    final w = (page.width * dpi / 72).round();
-    final h = (page.height * dpi / 72).round();
-    final img = await page.render(
-      width: w,
-      height: h,
-      fullWidth: page.width,
-      fullHeight: page.height,
-    );
+    final pic = recorder.endRecording();
+    final out = await pic.toImage(w, h);
+    pic.dispose();
+    for (final i in used) {
+      i.dispose();
+    }
+    return out;
+  }
+
+  /// 一张纸出成 RGBA，交给核心编码。
+  Future<(Uint8List, int, int)?> _renderSheet(List<int> group, {int dpi = 300}) async {
+    final w = _opts.paper.pxWidth(dpi);
+    final h = _opts.paper.pxHeight(dpi);
+    final img = await _composeSheet(group, w, h, forPrint: true);
     if (img == null) return null;
-    return (img.pixels, img.width, img.height);
+    final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+    img.dispose();
+    if (data == null) return null;
+    return (data.buffer.asUint8List(), w, h);
   }
 
   int _formatsMask() {
@@ -495,11 +604,42 @@ class _PrintPageState extends State<PrintPage> {
       );
     }
 
+    if (_pagesToPrint.isEmpty) {
+      return const Center(
+        child: Text('未选择页面', style: TextStyle(fontSize: 14, color: MikuColors.textSecondary)),
+      );
+    }
+
+    final key =
+        '${_path}|${_pagesToPrint.join(',')}|${_opts.pagesPerSheet}|${_opts.paper.index}|$_pageCount';
+    if (_previewKey != key) {
+      final stale = _previewFuture;
+      if (stale != null) stale.then((i) => i?.dispose());
+      _previewKey = key;
+      final first = _sheetsOf(_pagesToPrint).first;
+      const pw = 900;
+      final ph = (pw * _opts.paper.height300 / _opts.paper.width300).round();
+      _previewFuture = _composeSheet(first, pw, ph);
+    }
+
     return Stack(
       children: [
-        _isImage
-            ? Image.file(File(_path!), fit: BoxFit.contain)
-            : PdfViewer.file(_path!),
+        Center(
+          child: FutureBuilder<ui.Image?>(
+            future: _previewFuture,
+            builder: (_, snap) {
+              final img = snap.data;
+              if (img == null) {
+                return const SizedBox(
+                  width: 26,
+                  height: 26,
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                );
+              }
+              return RawImage(image: img, fit: BoxFit.contain);
+            },
+          ),
+        ),
         if (_error != null)
           Positioned(
             left: 0,
@@ -534,7 +674,9 @@ class _PrintPageState extends State<PrintPage> {
                 Text(p.displayName, style: const TextStyle(fontSize: 15)),
                 const SizedBox(height: 3),
                 Text(
-                  '${p.ip} · ${_opts.colorLabel} · ${_opts.sidesLabel} · ${_opts.copies} 份',
+                  '${p.ip} · ${_opts.paper.label} · ${_opts.colorLabel} · '
+                  '${_opts.pagesPerSheet > 1 ? '${_opts.pagesPerSheet}页/面 · ' : ''}'
+                  '${_opts.sidesLabel} · ${_opts.copies} 份',
                   style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
                 ),
               ],
