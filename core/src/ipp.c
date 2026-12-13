@@ -443,10 +443,12 @@ static size_t build_print_job(uint8_t *buf, const char *uri, const char *fmt,
 
 int kp_ipp_send_document(const char *ip, const char *path, const char *fmt,
                          const uint8_t *data, size_t len, int copies, int duplex,
-                         char *err, size_t errsz)
+                         int *ipp_status, char *err, size_t errsz)
 {
     if (err && errsz)
         err[0] = '\0';
+    if (ipp_status)
+        *ipp_status = -1;
 
     char uri[128];
     snprintf(uri, sizeof uri, "ipp://%s:631%s", ip, path);
@@ -484,10 +486,14 @@ int kp_ipp_send_document(const char *ip, const char *path, const char *fmt,
     if (r.status == 200 && r.body.p && r.body.len >= 8) {
         const uint8_t *p = (const uint8_t *)r.body.p;
         uint16_t st = rd16(p + 2);
-        if (st == 0x0000)
+        if (st == 0x0000) {
             rc = 0;
-        else if (err && errsz)
-            snprintf(err, errsz, "IPP 状态 0x%04x", st);
+        } else {
+            if (ipp_status)
+                *ipp_status = (int)st;
+            if (err && errsz)
+                snprintf(err, errsz, "IPP 状态 0x%04x", st);
+        }
     } else if (err && errsz) {
         snprintf(err, errsz, "HTTP %d", r.status);
     }

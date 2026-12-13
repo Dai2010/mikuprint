@@ -31,7 +31,7 @@ int  kp_dechunk(kp_buf_t *b);
 /* IPP Print-Job with the document appended after the attribute group. */
 int kp_ipp_send_document(const char *ip, const char *path, const char *fmt,
                          const uint8_t *data, size_t len, int copies, int duplex,
-                         char *err, size_t errsz);
+                         int *ipp_status, char *err, size_t errsz);
 
 /* TCP helpers. */
 int  kp_tcp_connect(const char *ip, int port, int timeout_ms);

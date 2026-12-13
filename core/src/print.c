@@ -145,6 +145,107 @@ static int raw_send(const char *ip, const char *lang,
     return rc;
 }
 
+/* ---------- 候选链 ---------- */
+
+enum { TP_IPP = 0, TP_RAW = 1 };
+
+typedef struct {
+    uint32_t fmt;
+    uint8_t  transport;
+} cand_t;
+
+static const char *fmt_mime(uint32_t f)
+{
+    switch (f) {
+    case KP_FMT_PDF:  return "application/pdf";
+    case KP_FMT_URF:  return "image/urf";
+    case KP_FMT_PWG:  return "image/pwg-raster";
+    case KP_FMT_PCLM: return "application/PCLm";
+    default:          return "application/octet-stream";
+    }
+}
+
+static int build_candidates(uint8_t protocol, uint32_t formats, cand_t *c)
+{
+    int n = 0;
+
+    if (protocol & KP_PORT_IPP_631) {
+        if (formats & KP_FMT_PDF)  c[n++] = (cand_t){KP_FMT_PDF, TP_IPP};
+        if (formats & KP_FMT_URF)  c[n++] = (cand_t){KP_FMT_URF, TP_IPP};
+        if (formats & KP_FMT_PWG)  c[n++] = (cand_t){KP_FMT_PWG, TP_IPP};
+        if (formats & KP_FMT_PCLM) c[n++] = (cand_t){KP_FMT_PCLM, TP_IPP};
+    }
+    if (protocol & KP_PORT_RAW_9100) {
+        if (formats & KP_FMT_PCL5) c[n++] = (cand_t){KP_FMT_PCL5, TP_RAW};
+        if (formats & KP_FMT_PCL6) c[n++] = (cand_t){KP_FMT_PCL6, TP_RAW};
+        if (formats & KP_FMT_PS)   c[n++] = (cand_t){KP_FMT_PS, TP_RAW};
+        /* 9100 开着但设备什么都没声明：PCL 光栅是唯一能试的，试一次。 */
+        if (!(formats & (KP_FMT_PCL5 | KP_FMT_PCL6 | KP_FMT_PS)))
+            c[n++] = (cand_t){KP_FMT_PCL6, TP_RAW};
+    }
+    return n;
+}
+
+/* 按 IP 记住上一次成功的格式，下次优先。 */
+static struct {
+    char     ip[46];
+    uint32_t fmt;
+} g_learned[8];
+
+static uint32_t learned_get(const char *ip)
+{
+    for (size_t i = 0; i < sizeof g_learned / sizeof g_learned[0]; i++)
+        if (g_learned[i].ip[0] && !strcmp(g_learned[i].ip, ip))
+            return g_learned[i].fmt;
+    return 0;
+}
+
+static void learned_set(const char *ip, uint32_t fmt)
+{
+    size_t slot = 0;
+    for (size_t i = 0; i < sizeof g_learned / sizeof g_learned[0]; i++) {
+        if (!g_learned[i].ip[0] || !strcmp(g_learned[i].ip, ip)) {
+            slot = i;
+            break;
+        }
+    }
+    snprintf(g_learned[slot].ip, sizeof g_learned[slot].ip, "%s", ip);
+    g_learned[slot].fmt = fmt;
+}
+
+static int send_candidate(const char *ip, const cand_t *c, const uint8_t *bits,
+                          int w, int h, int dpi, int copies, int duplex,
+                          int *ipp_status, char *err, size_t errsz)
+{
+    kp_buf_t doc = {0};
+    int rc = -1;
+
+    if (c->transport == TP_IPP) {
+        if (c->fmt != KP_FMT_PWG) {
+            if (err && errsz)
+                snprintf(err, errsz, "%s 编码尚未实现", kp_format_name(c->fmt));
+            return -1;
+        }
+        if (pwg_encode(bits, w, h, dpi, &doc) > 0)
+            rc = kp_ipp_send_document(ip, "/ipp/print", fmt_mime(c->fmt),
+                                      (const uint8_t *)doc.p, doc.len,
+                                      copies, duplex, ipp_status, err, errsz);
+    } else {
+        if (c->fmt != KP_FMT_PCL5 && c->fmt != KP_FMT_PCL6) {
+            if (err && errsz)
+                snprintf(err, errsz, "%s 编码尚未实现", kp_format_name(c->fmt));
+            return -1;
+        }
+        if (pcl5_encode(bits, w, h, dpi, copies, duplex, &doc) > 0)
+            rc = raw_send(ip, "PCL", (const uint8_t *)doc.p, doc.len, 8000);
+        if (rc != 0 && err && errsz)
+            snprintf(err, errsz, "9100 发送失败");
+    }
+
+    kp_buf_free(&doc);
+    return rc;
+}
+
 int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
                   const uint8_t *rgba, int width, int height, int dpi,
                   int copies, int duplex, char *err, size_t errsz)
@@ -155,10 +256,8 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
         if (err && errsz) snprintf(err, errsz, "参数无效");
         return -1;
     }
-    if (dpi <= 0)
-        dpi = 600;
-    if (copies <= 0)
-        copies = 1;
+    if (dpi <= 0) dpi = 600;
+    if (copies <= 0) copies = 1;
 
     int bpl = (width + 7) / 8;
     uint8_t *bits = calloc(1, (size_t)bpl * height);
@@ -168,28 +267,58 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
     }
     rgba_to_1bpp(rgba, width, height, bits);
 
-    int rc = -1;
-    kp_buf_t doc = {0};
+    cand_t cands[8];
+    int n = build_candidates(protocol, formats, cands);
 
-    if ((protocol & KP_PORT_IPP_631) && (formats & KP_FMT_PWG)) {
-        if (pwg_encode(bits, width, height, dpi, &doc) > 0)
-            rc = kp_ipp_send_document(ip, "/ipp/print", "image/pwg-raster",
-                                      (const uint8_t *)doc.p, doc.len,
-                                      copies, duplex, err, errsz);
-    } else if (protocol & KP_PORT_RAW_9100) {
-        if (pcl5_encode(bits, width, height, dpi, copies, duplex, &doc) > 0)
-            rc = raw_send(ip, "PCL", (const uint8_t *)doc.p, doc.len, 8000);
-        if (rc != 0 && err && errsz)
-            snprintf(err, errsz, "9100 发送失败");
-    } else if (formats & KP_FMT_URF) {
-        if (err && errsz) snprintf(err, errsz, "URF 编码尚未实现");
-    } else if (formats & KP_FMT_PDF) {
-        if (err && errsz) snprintf(err, errsz, "PDF 直传尚未实现");
-    } else {
-        if (err && errsz) snprintf(err, errsz, "设备未声明可用格式");
+    uint32_t learned = learned_get(ip);
+    if (learned && n > 0) {
+        for (int i = 0; i < n; i++) {
+            if (cands[i].fmt == learned) {
+                cand_t t = cands[0];
+                cands[0] = cands[i];
+                cands[i] = t;
+                break;
+            }
+        }
     }
 
-    kp_buf_free(&doc);
+    char last[192] = "设备未声明可用格式";
+    int rc = -1;
+
+    for (int i = 0; i < n; i++) {
+        int st = -1;
+        char e[192] = "";
+        int r = send_candidate(ip, &cands[i], bits, width, height, dpi,
+                               copies, duplex, &st, e, sizeof e);
+        if (r == 0) {
+            learned_set(ip, cands[i].fmt);
+            rc = 0;
+            break;
+        }
+
+        /* 0x0507 busy：等两秒原地重试一次，不算格式错。 */
+        if (st == 0x0507) {
+            sleep(2);
+            st = -1;
+            e[0] = '\0';
+            r = send_candidate(ip, &cands[i], bits, width, height, dpi,
+                               copies, duplex, &st, e, sizeof e);
+            if (r == 0) {
+                learned_set(ip, cands[i].fmt);
+                rc = 0;
+                break;
+            }
+        }
+
+        if (e[0])
+            snprintf(last, sizeof last, "%s：%s", kp_format_name(cands[i].fmt), e);
+        else
+            snprintf(last, sizeof last, "%s 失败", kp_format_name(cands[i].fmt));
+    }
+
+    if (rc != 0 && err && errsz)
+        snprintf(err, errsz, "%s", last);
+
     free(bits);
     return rc;
 }
