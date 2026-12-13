@@ -369,7 +369,7 @@ class _PrintPageState extends State<PrintPage> {
 
     return Stack(
       children: [
-        PdfViewer(document: _doc!),
+        PdfViewer.file(_path!),
         if (_error != null)
           Positioned(
             left: 0,

@@ -10,7 +10,7 @@ import '../models/printer_device.dart';
 ///
 /// sizeOf 必须与 C 结构体一致，改 C 头就同步改这里。
 /// 当前按 64 位对齐估算，落 Android/Linux 前用 kp_sizeof_* 校验一次。
-class _DiscoveredDevice extends Struct {
+base class _DiscoveredDevice extends Struct {
   @Array(46)
   external Array<Uint8> ip;
   @Array(128)
@@ -29,7 +29,7 @@ class _DiscoveredDevice extends Struct {
   external int scanProtocols;
 }
 
-class _DeviceProfile extends Struct {
+base class _DeviceProfile extends Struct {
   @Array(46)
   external Array<Uint8> ip;
   @Array(128)
@@ -240,7 +240,7 @@ class MikuPrintCore {
     try {
       final rc = _probeRaw(
           ipn, pdl, timeoutMs, model.cast<Utf8>(), 160, fmt, state, msg.cast<Utf8>(), 128);
-      String read(Uint8Pointer p, int max) {
+      String read(Pointer<Uint8> p, int max) {
         final out = <int>[];
         for (var i = 0; i < max - 1; i++) {
           final c = p[i];
