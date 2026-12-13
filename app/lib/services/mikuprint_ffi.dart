@@ -90,6 +90,11 @@ typedef _PrintNative = Int32 Function(Pointer<Utf8>, Uint8, Uint32, Pointer<Uint
 typedef _PrintDart = int Function(Pointer<Utf8>, int, int, Pointer<Uint8>,
     int, int, int, int, int, int, Pointer<Utf8>, int);
 
+typedef _DocNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>,
+    IntPtr, Int32, Int32, Pointer<Utf8>, Int32);
+typedef _DocDart = int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>,
+    int, int, int, Pointer<Utf8>, int);
+
 base class _ScannerCaps extends Struct {
   @Uint8()
   external int hasPlaten;
@@ -139,6 +144,7 @@ class MikuPrintCore {
   late final _IppDart _probeIpp;
   late final _RawDart _probeRaw;
   late final _PrintDart _print;
+  late final _DocDart _printDoc;
   late final _CapsDart _caps;
   late final _BeginDart _scanBegin;
   late final _NextDart _scanNext;
@@ -150,6 +156,7 @@ class MikuPrintCore {
     _probeIpp = _lib.lookupFunction<_IppNative, _IppDart>('kp_probe_ipp');
     _probeRaw = _lib.lookupFunction<_RawNative, _RawDart>('kp_probe_raw');
     _print = _lib.lookupFunction<_PrintNative, _PrintDart>('kp_print_rgba');
+    _printDoc = _lib.lookupFunction<_DocNative, _DocDart>('kp_print_document');
     _caps = _lib.lookupFunction<_CapsNative, _CapsDart>('kp_scanner_capabilities');
     _scanBegin = _lib.lookupFunction<_BeginNative, _BeginDart>('kp_scan_begin');
     _scanNext = _lib.lookupFunction<_NextNative, _NextDart>('kp_scan_next');
@@ -157,17 +164,31 @@ class MikuPrintCore {
   }
 
   /// 先按平台找随包 .so，再退回系统路径。
-  /// TODO: Android 打包时把 build/libmikuprint.so 放进 jniLibs，
-  ///       Linux 放 /usr/lib/mikuprint/ 或 app 目录旁。
+  /// 找到一次就记住，别在每次打印前重复 open。
   static MikuPrintCore? tryLoad() {
-    for (final name in ['libmikuprint.so', 'mikuprint']) {
+    if (_looked) return _cached;
+    _looked = true;
+    for (final name in _candidates()) {
       try {
-        return MikuPrintCore._(DynamicLibrary.open(name));
+        return _cached = MikuPrintCore._(DynamicLibrary.open(name));
       } catch (_) {
         continue;
       }
     }
     return null;
+  }
+
+  static MikuPrintCore? _cached;
+  static bool _looked = false;
+
+  static Iterable<String> _candidates() sync* {
+    final env = Platform.environment['MIKUPRINT_LIB'];
+    if (env != null && env.isNotEmpty) yield env;
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    yield '$exeDir/libmikuprint.so';
+    yield '${Directory.current.path}/build/libmikuprint.so';
+    yield 'libmikuprint.so';
+    yield 'mikuprint';
   }
 
   /// 同步扫描。FFI 会阻塞当前 isolate，界面层请用 [scanInBackground]。
@@ -390,6 +411,89 @@ class MikuPrintCore {
       calloc.free(buf);
       calloc.free(err);
     }
+  }
+
+  /// 同 [printRgbaSync]，但放到独立 isolate —— 一张 A4 300 dpi 的编码
+  /// 要几百毫秒，留在 UI 线程会把进度条冻住。
+  static Future<String?> printInBackground({
+    required String ip,
+    required int protocol,
+    required int formats,
+    required Uint8List rgba,
+    required int width,
+    required int height,
+    int dpi = 600,
+    int copies = 1,
+    int duplex = 0,
+    bool color = false,
+  }) {
+    // 35 MB 的 RGBA 直接捕获会复制一遍，用 TransferableTypedData 交出去。
+    final payload = TransferableTypedData.fromList([rgba]);
+    return Isolate.run(() {
+      final core = MikuPrintCore.tryLoad();
+      if (core == null) return 'libmikuprint.so 加载失败';
+      return core.printRgbaSync(
+        ip: ip,
+        protocol: protocol,
+        formats: formats,
+        rgba: payload.materialize().asUint8List(),
+        width: width,
+        height: height,
+        dpi: dpi,
+        copies: copies,
+        duplex: duplex,
+        color: color,
+      );
+    });
+  }
+
+  /// 原始文档直通：PDF 之类设备自己会解析的格式，不做光栅化。
+  /// mime 必须是设备 document-format-supported 里声明过的那一项。
+  String? printDocumentSync({
+    required String ip,
+    required String mime,
+    required Uint8List data,
+    int copies = 1,
+    int duplex = 0,
+  }) {
+    final ipn = ip.toNativeUtf8();
+    final mimen = mime.toNativeUtf8();
+    final buf = calloc<Uint8>(data.length);
+    final err = calloc<Uint8>(256);
+    try {
+      buf.asTypedList(data.length).setAll(0, data);
+      final rc =
+          _printDoc(ipn, mimen, buf, data.length, copies, duplex, err.cast<Utf8>(), 256);
+      if (rc == 0) return null;
+      final msg = _strAt(err, 256);
+      return msg.isEmpty ? '发送失败' : msg;
+    } finally {
+      calloc.free(ipn);
+      calloc.free(mimen);
+      calloc.free(buf);
+      calloc.free(err);
+    }
+  }
+
+  static Future<String?> printDocumentInBackground({
+    required String ip,
+    required String mime,
+    required Uint8List data,
+    int copies = 1,
+    int duplex = 0,
+  }) {
+    final payload = TransferableTypedData.fromList([data]);
+    return Isolate.run(() {
+      final core = MikuPrintCore.tryLoad();
+      if (core == null) return 'libmikuprint.so 加载失败';
+      return core.printDocumentSync(
+        ip: ip,
+        mime: mime,
+        data: payload.materialize().asUint8List(),
+        copies: copies,
+        duplex: duplex,
+      );
+    });
   }
 
   /// 本机所在网段（a.b.c.0/24），取不到时返回空串。

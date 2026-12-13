@@ -325,12 +325,6 @@ class _PrintPageState extends State<PrintPage> {
   Future<void> _submit() async {
     if (_path == null || _sending) return;
 
-    final core = MikuPrintCore.tryLoad();
-    if (core == null) {
-      setState(() => _error = '核心库未加载');
-      return;
-    }
-
     final pages = _pagesToPrint;
     if (pages.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -338,9 +332,6 @@ class _PrintPageState extends State<PrintPage> {
       );
       return;
     }
-    // 拼版时「一张纸」才是双面的单位，手动双面的翻纸顺序不适用。
-    final manual = _opts.pagesPerSheet <= 1 && _opts.sides == SidesMode.manualDuplex;
-    final plan = manual ? planManualDuplex(pages) : null;
 
     setState(() {
       _sending = true;
@@ -350,65 +341,8 @@ class _PrintPageState extends State<PrintPage> {
     });
 
     try {
-      final passes = <List<int>>[
-        if (plan != null && plan.needsSecondPass)
-          plan.frontPass.whereType<int>().toList()
-        else
-          pages,
-        if (plan != null && plan.needsSecondPass)
-          plan.backPass.whereType<int>().toList(),
-      ];
-
-      final perPass = [for (final p in passes) _sheetsOf(p)];
-      final total = perPass.fold<int>(0, (a, s) => a + s.length) * _opts.copies;
-      var done = 0;
-
-      for (var pass = 0; pass < perPass.length; pass++) {
-        if (pass > 0) {
-          setState(() => _stage = '请把纸叠原样放回，继续打背面');
-          await Future<void>.delayed(const Duration(seconds: 2));
-        }
-        for (final sheet in perPass[pass]) {
-          if (mounted) {
-            setState(() {
-              _stage = '排版 ${sheet.join('/')}';
-              _progress = (done + 0.05) / total;
-            });
-          }
-          final raster = await _renderSheet(sheet);
-          if (raster == null) continue;
-          for (var c = 0; c < _opts.copies; c++) {
-            if (mounted) {
-              setState(() {
-                _stage = '发送第 ${done + 1}/$total 张';
-                _progress = (done + 0.6) / total;
-              });
-            }
-            final err = core.printRgbaSync(
-              ip: widget.printer.ip,
-              protocol: widget.printer.preferredProtocol,
-              formats: _formatsMask(),
-              rgba: raster.$1,
-              width: raster.$2,
-              height: raster.$3,
-              dpi: 300,
-              duplex: 0,
-              color: _opts.color == ColorMode.color,
-            );
-            if (err != null) throw Exception(err);
-            done++;
-            if (mounted) setState(() => _progress = done / total);
-          }
-        }
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _sending = false;
-        _progress = 1;
-        _stage = '完成';
-        _error = null;
-      });
+      if (_passthroughEligible(pages) && await _sendOriginalPdf()) return;
+      await _sendRaster(pages);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -418,6 +352,123 @@ class _PrintPageState extends State<PrintPage> {
         _error = '$e'.replaceFirst('Exception: ', '');
       });
     }
+  }
+
+  /// PDF 直通的条件：设备自述收 PDF、一面一页、全选、版面对得上，
+  /// 且不是「彩色机上强制黑白」—— 原文件没法替用户改色改版。
+  bool _passthroughEligible(List<int> pages) {
+    final p = widget.printer;
+    final doc = _doc;
+    if (_isImage || doc == null) return false;
+    if ((p.usableProtocols & PortMask.ipp631) == 0) return false;
+    if (!p.formats.contains('PDF')) return false;
+    if (_opts.pagesPerSheet != 1) return false;
+    if (_opts.sides == SidesMode.manualDuplex) return false;
+    if (pages.length != _pageCount) return false;
+    if (_opts.color == ColorMode.mono && p.color == ColorCapability.color) return false;
+    final paper = _opts.paper.aspect;
+    for (final pg in doc.pages) {
+      if ((pg.width / pg.height - paper).abs() > 0.03) return false;
+    }
+    return true;
+  }
+
+  /// 把原 PDF 直接交给设备解析。返回 true 表示这条路已经了结（成功，或
+  /// 失败已上报）；false 表示设备明确不收 PDF，可以退回光栅。
+  Future<bool> _sendOriginalPdf() async {
+    if (mounted) {
+      setState(() {
+        _stage = '发送原文件';
+        _progress = 0.25;
+      });
+    }
+    final bytes = await File(_path!).readAsBytes();
+    final err = await MikuPrintCore.printDocumentInBackground(
+      ip: widget.printer.ip,
+      mime: 'application/pdf',
+      data: bytes,
+      copies: _opts.copies,
+      duplex: _opts.sides == SidesMode.autoDuplex ? 1 : 0,
+    );
+    if (err == null) {
+      if (!mounted) return true;
+      setState(() {
+        _sending = false;
+        _progress = 1;
+        _stage = '完成';
+        _error = null;
+      });
+      return true;
+    }
+    // 核心把 0x040A / 0x0411 译成「设备不接受 …」，说明这机器不解析 PDF。
+    if (err.contains('不接受')) return false;
+    throw Exception(err);
+  }
+
+  Future<void> _sendRaster(List<int> pages) async {
+    // 拼版时「一张纸」才是双面的单位，手动双面的翻纸顺序不适用。
+    final manual = _opts.pagesPerSheet <= 1 && _opts.sides == SidesMode.manualDuplex;
+    final plan = manual ? planManualDuplex(pages) : null;
+
+    final passes = <List<int>>[
+      if (plan != null && plan.needsSecondPass)
+        plan.frontPass.whereType<int>().toList()
+      else
+        pages,
+      if (plan != null && plan.needsSecondPass)
+        plan.backPass.whereType<int>().toList(),
+    ];
+
+    final perPass = [for (final p in passes) _sheetsOf(p)];
+    final total = perPass.fold<int>(0, (a, s) => a + s.length) * _opts.copies;
+    var done = 0;
+
+    for (var pass = 0; pass < perPass.length; pass++) {
+      if (pass > 0) {
+        if (mounted) setState(() => _stage = '请把纸叠原样放回，继续打背面');
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+      for (final sheet in perPass[pass]) {
+        if (mounted) {
+          setState(() {
+            _stage = '排版 ${sheet.join('/')}';
+            _progress = (done + 0.05) / total;
+          });
+        }
+        final raster = await _renderSheet(sheet);
+        if (raster == null) continue;
+        for (var c = 0; c < _opts.copies; c++) {
+          if (mounted) {
+            setState(() {
+              _stage = '发送第 ${done + 1}/$total 张';
+              _progress = (done + 0.6) / total;
+            });
+          }
+          final err = await MikuPrintCore.printInBackground(
+            ip: widget.printer.ip,
+            protocol: widget.printer.preferredProtocol,
+            formats: _formatsMask(),
+            rgba: raster.$1,
+            width: raster.$2,
+            height: raster.$3,
+            dpi: 300,
+            duplex: !manual && _opts.sides == SidesMode.autoDuplex ? 1 : 0,
+            color: _opts.color == ColorMode.color,
+          );
+          if (err != null) throw Exception(err);
+          done++;
+          if (mounted) setState(() => _progress = done / total);
+        }
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      _progress = 1;
+      _stage = '完成';
+      _error = null;
+    });
   }
 
   /// 选中的页码（升序）。空集就是「一页都没选」，不再当作全选。
