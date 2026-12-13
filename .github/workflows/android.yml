@@ -8,6 +8,8 @@ on:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -125,6 +127,18 @@ jobs:
             --key-pass "pass:$STORE_PASSWORD" \
             --out mikuprint-signed.apk aligned.apk
           "$BT/apksigner" verify --print-certs mikuprint-signed.apk | head -5
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v') && steps.ks.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          OUT="mikuprint-${TAG}-arm64-v8a.apk"
+          cp mikuprint-signed.apk "$OUT"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "mikuprint $TAG" --notes "Android arm64-v8a，已用发布密钥签名。" || true
+          gh release upload "$TAG" "$OUT" --repo "$GITHUB_REPOSITORY" --clobber
 
       - uses: actions/upload-artifact@v4
         with:
