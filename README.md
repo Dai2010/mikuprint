@@ -30,7 +30,7 @@ app/                      Flutter 界面（Android + Linux）
 ```sh
 make                     # build/libmikuprint.so, build/kpcli
 ./build/kpcli scan       # 扫当前 /24
-./build/kpcli probe 192.168.2.110
+./build/kpcli probe 192.168.1.50
 ```
 
 ## 构建 APK

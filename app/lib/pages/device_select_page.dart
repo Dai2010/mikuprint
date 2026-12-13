@@ -60,12 +60,9 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     List<DiscoveredDevice> result;
     try {
       if (_core == null) {
-        // TODO: 去掉假数据兜底
-        await Future<void>.delayed(const Duration(milliseconds: 600));
-        result = MockBackend.devices();
-      } else {
-        result = await MikuPrintCore.scanInBackground().timeout(_scanBudget);
+        throw StateError('核心库未加载');
       }
+      result = await MikuPrintCore.scanInBackground().timeout(_scanBudget);
     } on TimeoutException {
       if (!mounted) return;
       setState(() {
@@ -120,31 +117,23 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     RawProbeResult? raw;
 
     if (core == null) {
-      await Future<void>.delayed(const Duration(milliseconds: 700));
-      ipp = PrinterProfile(
-        ip: dev.ip,
-        rawName: dev.rawName,
-        model: dev.rawName,
-        openPorts: dev.openPorts,
-        usableProtocols: dev.has631 ? PortMask.ipp631 : PortMask.raw9100,
-        preferredProtocol: dev.has631 ? PortMask.ipp631 : PortMask.raw9100,
-        formats: dev.mdnsPdl.contains('pwg') ? const ['PWG'] : const ['URF'],
-        duplex: DuplexCapability.supported,
-        color: dev.ip.endsWith('.110') ? ColorCapability.color : ColorCapability.mono,
-      );
-      raw = (rc: dev.has9100 ? 0 : -1, model: '', formats: 0, state: 0, stateMessage: '');
-    } else {
-      try {
-        final r = await Future.wait([
-          MikuPrintCore.ippInBackground(dev.ip),
-          MikuPrintCore.rawInBackground(dev.ip, mdnsPdl: dev.mdnsPdl),
-        ]).timeout(const Duration(seconds: 20));
-        ipp = r[0] as PrinterProfile?;
-        raw = r[1] as RawProbeResult;
-      } on TimeoutException {
-        ipp = null;
-        raw = (rc: -1, model: '', formats: 0, state: 0, stateMessage: '');
-      }
+      setState(() {
+        _phase = _Phase.failed;
+        _error = '核心库未加载';
+      });
+      return;
+    }
+
+    try {
+      final r = await Future.wait([
+        MikuPrintCore.ippInBackground(dev.ip),
+        MikuPrintCore.rawInBackground(dev.ip, mdnsPdl: dev.mdnsPdl),
+      ]).timeout(const Duration(seconds: 20));
+      ipp = r[0] as PrinterProfile?;
+      raw = r[1] as RawProbeResult;
+    } on TimeoutException {
+      ipp = null;
+      raw = (rc: -1, model: '', formats: 0, state: 0, stateMessage: '');
     }
     if (!mounted) return;
 

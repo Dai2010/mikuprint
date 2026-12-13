@@ -572,18 +572,3 @@ class MikuPrintCore {
     return out;
   }
 }
-
-/// 开发期兜底：没有 .so 时给假数据，保证 UI 能跑。
-/// TODO: 真机联调后删掉。
-class MockBackend {
-  static List<DiscoveredDevice> devices() => const [
-        DiscoveredDevice(
-            ip: '192.168.2.110',
-            rawName: 'DCP-T426W',
-            openPorts: 3,
-            mdnsPdl: 'image/pwg-raster',
-            scanProtocols: 1),
-        DiscoveredDevice(ip: '192.168.1.137', rawName: '', openPorts: 3, scanProtocols: 1),
-        DiscoveredDevice(ip: '192.168.0.3', rawName: 'HP LaserJet Pro 400', openPorts: 2),
-      ];
-}

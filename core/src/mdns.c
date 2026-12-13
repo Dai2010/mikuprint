@@ -172,7 +172,7 @@ static int build_query(uint8_t *buf, int unicast)
     return (int)off;
 }
 
-/* "HP Smart Tank 710-720 series._ipp._tcp.local" -> "HP Smart Tank 710-720 series" */
+/* "Example Printer._ipp._tcp.local" -> "Example Printer" */
 static void strip_service(const char *instance, char *out, size_t n)
 {
     size_t cut = strlen(instance);
