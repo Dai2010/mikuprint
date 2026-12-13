@@ -13,6 +13,8 @@ typedef struct {
     char              raw_model[128];
     uint32_t          raw_formats;
     int               raw_ok;
+    int32_t           raw_state;
+    char              raw_state_msg[128];
 } probe_ctx_t;
 
 static void *th_631(void *arg)
@@ -32,7 +34,9 @@ static void *th_9100(void *arg)
     probe_ctx_t *c = arg;
     c->raw_ok = (kp_raw9100_probe(c->ip, c->mdns_pdl, c->timeout_ms,
                                   c->raw_model, sizeof c->raw_model,
-                                  &c->raw_formats) == 0);
+                                  &c->raw_formats,
+                                  &c->raw_state, c->raw_state_msg,
+                                  sizeof c->raw_state_msg) == 0);
     return NULL;
 }
 
@@ -101,6 +105,11 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
     out->accepting_jobs = ctx.tmp.accepting_jobs;
     /* 阶段 1 已经读过扫描仪状态端点，这里直接用；0 表示没有扫描单元。 */
     out->scan_protocols = dev->scan_protocols;
+    /* IPP 没给状态时，用 9100 的 PJL STATUS 补上。 */
+    if (!out->state && ctx.raw_state) {
+        out->state = ctx.raw_state;
+        snprintf(out->state_message, sizeof out->state_message, "%s", ctx.raw_state_msg);
+    }
 
     /* 631 可用就用 631（有状态回执），否则落 9100。 */
     if (out->usable_protocols & KP_PORT_IPP_631)
@@ -121,9 +130,11 @@ int kp_probe_ipp(const char *ip, int timeout_ms, kp_device_profile_t *out)
 }
 
 int kp_probe_raw(const char *ip, const char *mdns_pdl, int timeout_ms,
-                 char *model, size_t model_sz, uint32_t *formats)
+                 char *model, size_t model_sz, uint32_t *formats,
+                 int32_t *state, char *state_msg, size_t state_sz)
 {
-    return kp_raw9100_probe(ip, mdns_pdl, timeout_ms, model, model_sz, formats);
+    return kp_raw9100_probe(ip, mdns_pdl, timeout_ms, model, model_sz, formats,
+                            state, state_msg, state_sz);
 }
 
 const char *kp_format_name(uint32_t bit)

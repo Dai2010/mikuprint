@@ -124,7 +124,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         duplex: DuplexCapability.supported,
         color: dev.ip.endsWith('.110') ? ColorCapability.color : ColorCapability.mono,
       );
-      raw = (rc: dev.has9100 ? 0 : -1, model: '', formats: 0);
+      raw = (rc: dev.has9100 ? 0 : -1, model: '', formats: 0, state: 0, stateMessage: '');
     } else {
       try {
         final r = await Future.wait([
@@ -135,7 +135,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         raw = r[1] as RawProbeResult;
       } on TimeoutException {
         ipp = null;
-        raw = (rc: -1, model: '', formats: 0);
+        raw = (rc: -1, model: '', formats: 0, state: 0, stateMessage: '');
       }
     }
     if (!mounted) return;
@@ -185,8 +185,10 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       status: ipp?.status ?? '',
       acceptingJobs: ipp?.acceptingJobs ?? true,
       scanProtocols: dev.scanProtocols,
-      state: ipp?.state ?? 0,
-      stateMessage: ipp?.stateMessage ?? '',
+      state: (ipp?.state ?? 0) != 0 ? ipp!.state : (raw?.state ?? 0),
+      stateMessage: (ipp?.stateMessage.isNotEmpty ?? false)
+          ? ipp!.stateMessage
+          : (raw?.stateMessage ?? ''),
     );
 
     setState(() => _phase = _Phase.idle);
@@ -606,7 +608,9 @@ class _ProfileSheet extends StatelessWidget {
             _Row(label: '支持格式', value: profile.formatLabel),
             _Row(label: '双面', value: profile.duplexLabel),
             _Row(label: '色彩', value: profile.colorLabel),
-            if (profile.status.isNotEmpty) _Row(label: '状态', value: profile.status),
+            _Row(label: '状态', value: profile.runState),
+            if (profile.status.isNotEmpty && !profile.status.startsWith('none'))
+              _Row(label: '详情', value: profile.status),
             const SizedBox(height: 18),
             SizedBox(
               width: double.infinity,

@@ -106,7 +106,8 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
 /* Stage 2 split, so the UI can show one row per step. */
 int kp_probe_ipp(const char *ip, int timeout_ms, kp_device_profile_t *out);
 int kp_probe_raw(const char *ip, const char *mdns_pdl, int timeout_ms,
-                 char *model, size_t model_sz, uint32_t *formats);
+                 char *model, size_t model_sz, uint32_t *formats,
+                 int32_t *state, char *state_msg, size_t state_sz);
 
 /* Scanner detection. Read-only GETs, safe to call during discovery.
  * Returns a KP_SCAN_* mask, 0 when nothing answered. */

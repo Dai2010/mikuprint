@@ -11,7 +11,7 @@
 
 static const char kPjl[] =
     "\x1b%-12345X@PJL INFO ID\r\n"
-    "@PJL ECHO mikuprint-probe\r\n"
+    "@PJL INFO STATUS\r\n"
     "\x1b%-12345X";
 
 static void guess_formats(const char *model, const char *pdl,
@@ -80,13 +80,59 @@ static void extract_model(const char *resp, char *out, size_t n)
     kp_trim(out);
 }
 
+/* PJL STATUS 的 DISPLAY="..." 文本映射成 IPP 那套 state 值。 */
+static void parse_status(const char *resp, int32_t *state, char *msg, size_t msg_sz)
+{
+    if (msg && msg_sz)
+        msg[0] = '\0';
+    if (!resp)
+        return;
+
+    const char *d = strcasestr(resp, "DISPLAY=");
+    if (!d) {
+        if (strcasestr(resp, "ONLINE=TRUE") && state)
+            *state = 3;
+        return;
+    }
+    d += 8;
+    if (*d == '"')
+        d++;
+    char disp[64] = "";
+    size_t i = 0;
+    while (*d && *d != '"' && *d != '\r' && *d != '\n' && i < sizeof disp - 1)
+        disp[i++] = *d++;
+    disp[i] = '\0';
+    kp_trim(disp);
+    if (msg && msg_sz)
+        snprintf(msg, msg_sz, "%s", disp);
+    if (!state)
+        return;
+
+    if (strcasestr(disp, "Process") || strcasestr(disp, "Busy"))
+        *state = 4;
+    else if (strcasestr(disp, "Ready") || strcasestr(disp, "Idle"))
+        *state = 3;
+    else if (strcasestr(disp, "Sleep") || strcasestr(disp, "Power") ||
+             strcasestr(disp, "Energy"))
+        *state = 3;
+    else if (strcasestr(disp, "Error") || strcasestr(disp, "Paper") ||
+             strcasestr(disp, "Jam") || strcasestr(disp, "Door") ||
+             strcasestr(disp, "Offline") )
+        *state = 5;
+}
+
 int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
-                     char *model, size_t model_sz, uint32_t *formats)
+                     char *model, size_t model_sz, uint32_t *formats,
+                     int32_t *state, char *state_msg, size_t state_sz)
 {
     if (model && model_sz)
         model[0] = '\0';
     if (formats)
         *formats = KP_FMT_NONE;
+    if (state)
+        *state = 0;
+    if (state_msg && state_sz)
+        state_msg[0] = '\0';
     if (!ip || !*ip)
         return -1;
     if (timeout_ms <= 0)
@@ -107,6 +153,9 @@ int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
 
     if (model && model_sz && resp.p)
         extract_model(resp.p, model, model_sz);
+
+    if (resp.p)
+        parse_status(resp.p, state, state_msg, state_sz);
 
     /* 连得上就算 9100 可用：有的机型不回 PJL，但 raw 照样能收作业。 */
     if (formats)

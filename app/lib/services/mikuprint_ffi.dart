@@ -75,12 +75,12 @@ typedef _ProbeDart = int Function(Pointer<_DiscoveredDevice>, int, Pointer<_Devi
 typedef _IppNative = Int32 Function(Pointer<Utf8>, Int32, Pointer<_DeviceProfile>);
 typedef _IppDart = int Function(Pointer<Utf8>, int, Pointer<_DeviceProfile>);
 
-typedef _RawNative = Int32 Function(
-    Pointer<Utf8>, Pointer<Utf8>, Int32, Pointer<Utf8>, Int32, Pointer<Uint32>);
-typedef _RawDart = int Function(
-    Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, int, Pointer<Uint32>);
+typedef _RawNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Int32,
+    Pointer<Utf8>, Int32, Pointer<Uint32>, Pointer<Int32>, Pointer<Utf8>, Int32);
+typedef _RawDart = int Function(Pointer<Utf8>, Pointer<Utf8>, int,
+    Pointer<Utf8>, int, Pointer<Uint32>, Pointer<Int32>, Pointer<Utf8>, int);
 
-typedef RawProbeResult = ({int rc, String model, int formats});
+typedef RawProbeResult = ({int rc, String model, int formats, int state, String stateMessage});
 
 class MikuPrintCore {
   final DynamicLibrary _lib;
@@ -232,20 +232,34 @@ class MikuPrintCore {
   /// 单独跑 9100 探测，返回型号与推断格式。
   RawProbeResult rawProbeSync(String ip, {String mdnsPdl = '', int timeoutMs = 2500}) {
     final model = calloc<Uint8>(160);
+    final msg = calloc<Uint8>(128);
+    final state = calloc<Int32>();
     final pdl = mdnsPdl.toNativeUtf8();
     final ipn = ip.toNativeUtf8();
     final fmt = calloc<Uint32>();
     try {
-      final rc = _probeRaw(ipn, pdl, timeoutMs, model.cast<Utf8>(), 160, fmt);
-      final chars = <int>[];
-      for (var i = 0; i < 159; i++) {
-        final c = model[i];
-        if (c == 0) break;
-        chars.add(c);
+      final rc = _probeRaw(
+          ipn, pdl, timeoutMs, model.cast<Utf8>(), 160, fmt, state, msg.cast<Utf8>(), 128);
+      String read(Uint8Pointer p, int max) {
+        final out = <int>[];
+        for (var i = 0; i < max - 1; i++) {
+          final c = p[i];
+          if (c == 0) break;
+          out.add(c);
+        }
+        return String.fromCharCodes(out);
       }
-      return (rc: rc, model: String.fromCharCodes(chars), formats: fmt.value);
+      return (
+        rc: rc,
+        model: read(model, 160),
+        formats: fmt.value,
+        state: state.value,
+        stateMessage: read(msg, 128),
+      );
     } finally {
       calloc.free(model);
+      calloc.free(msg);
+      calloc.free(state);
       calloc.free(pdl);
       calloc.free(ipn);
       calloc.free(fmt);
@@ -266,7 +280,7 @@ class MikuPrintCore {
   }) {
     return Isolate.run(() {
       final core = MikuPrintCore.tryLoad();
-      if (core == null) return (rc: -1, model: '', formats: 0);
+      if (core == null) return (rc: -1, model: '', formats: 0, state: 0, stateMessage: '');
       return core.rawProbeSync(ip, mdnsPdl: mdnsPdl, timeoutMs: timeoutMs);
     });
   }

@@ -51,7 +51,8 @@ int kp_ipp_state_only(const char *ip, int timeout_ms,
 /* Raw 9100 PJL probe. */
 int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
                      char *model, size_t model_sz,
-                     uint32_t *formats);
+                     uint32_t *formats,
+                     int32_t *state, char *state_msg, size_t state_sz);
 
 /* Minimal HTTP/1.1 GET. Never POST: the scan endpoints start a real scan. */
 int kp_http_get(const char *ip, int port, const char *path, int timeout_ms,
