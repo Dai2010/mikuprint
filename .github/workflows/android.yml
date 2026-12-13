@@ -38,6 +38,17 @@ jobs:
           done
           ls -l app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
 
+      # 模板只在 debug/profile 的 manifest 里放 INTERNET。
+      # 发布包缺了它 socket() 直接 EACCES，局域网扫描会「半秒返回 0 台」。
+      - name: Permissions
+        run: |
+          M=app/android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.INTERNET' "$M" || \
+            sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>\n\n    <application#' "$M"
+          grep -q 'WRITE_EXTERNAL_STORAGE' "$M" || \
+            sed -i 's#android.permission.INTERNET"/>#&\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>#' "$M"
+          grep -n 'uses-permission' "$M"
+
       - name: Bump compileSdk
         working-directory: app/android
         run: |

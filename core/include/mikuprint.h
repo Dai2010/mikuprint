@@ -115,6 +115,49 @@ int kp_probe_raw(const char *ip, const char *mdns_pdl, int timeout_ms,
  * Returns a KP_SCAN_* mask, 0 when nothing answered. */
 uint8_t kp_scanner_probe(const char *ip, int timeout_ms);
 
+/* ---- 扫描取图（eSCL / AirScan）---- */
+
+enum {
+    KP_SRC_PLATEN      = 0,   /* 平板 */
+    KP_SRC_ADF_SIMPLEX = 1,   /* 送稿器单面 */
+    KP_SRC_ADF_DUPLEX  = 2    /* 送稿器双面 */
+};
+
+enum {
+    KP_SCANCOLOR_RGB  = 0,
+    KP_SCANCOLOR_GRAY = 1,
+    KP_SCANCOLOR_BW   = 2
+};
+
+/* eSCL ScannerCapabilities 摘要。平板与送稿器都来自设备自述。 */
+typedef struct {
+    uint8_t  has_platen;
+    uint8_t  has_adf_simplex;
+    uint8_t  has_adf_duplex;
+    uint8_t  has_rgb;
+    uint8_t  has_gray;
+    uint8_t  has_bw;
+    int32_t  max_width;        /* 扫描区域，单位 1/300 英寸 */
+    int32_t  max_height;
+    uint8_t  resolution_count;
+    uint16_t resolutions[8];   /* 升序，单位 dpi */
+} kp_scanner_caps_t;
+
+/* GET /eSCL/ScannerCapabilities。只读，不会走纸。 */
+int kp_scanner_capabilities(const char *ip, int timeout_ms, kp_scanner_caps_t *out);
+
+/* POST /eSCL/ScanJobs，真正开始一页扫描（平板）或整叠扫描（送稿器）。
+ * job_path 回填作业路径，后续交给 kp_scan_next。返回 0 成功。 */
+int kp_scan_begin(const char *ip, uint8_t source, uint8_t color, int dpi,
+                  int width_300, int height_300,
+                  char *job_path, size_t job_sz, char *err, size_t errsz);
+
+/* GET <job>/NextDocument，把一页写进 <dir>/page-<index>.<ext>。
+ * 返回 1 取到一页（路径写入 saved），0 作业已结束，-1 出错。 */
+int kp_scan_next(const char *ip, const char *job_path, const char *dir,
+                 int index, char *saved, size_t saved_sz,
+                 char *err, size_t errsz);
+
 /* Printing. rgba is width*height*4 bytes, 8 bits per channel.
  * protocol/formats come from the probed profile; the encoder is chosen from
  * what the device itself declared. Returns 0 on success. */

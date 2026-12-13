@@ -4,6 +4,7 @@ import '../models/printer_device.dart';
 import '../theme/app_theme.dart';
 import 'device_select_page.dart';
 import 'print_page.dart';
+import 'scan_page.dart';
 
 /// 首页：顶部横向设备卡（最右是「添加打印机」），下面是打印与扫描两个入口。
 class HomePage extends StatefulWidget {
@@ -65,9 +66,8 @@ class _HomePageState extends State<HomePage> {
       );
       return;
     }
-    // TODO: 扫描页（eSCL ScanJobs + 预览）
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('扫描待接入'), duration: Duration(seconds: 1)),
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ScanPage(printer: dev)),
     );
   }
 

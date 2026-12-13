@@ -59,7 +59,14 @@ int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
                      uint32_t *formats,
                      int32_t *state, char *state_msg, size_t state_sz);
 
-/* Minimal HTTP/1.1 GET. Never POST: the scan endpoints start a real scan. */
+/* 二进制安全的 HTTP/1.1 请求。headers/out_body 可为 NULL。
+ * 自动解 Transfer-Encoding: chunked（eSCL 取图是 chunked）。 */
+int kp_http_request(const char *ip, int port, const char *method, const char *path,
+                    const char *ctype, const void *body, size_t body_len,
+                    int timeout_ms, int *status_out,
+                    kp_buf_t *headers, kp_buf_t *out_body);
+
+/* 只读 GET，探测阶段用；绝不 POST。 */
 int kp_http_get(const char *ip, int port, const char *path, int timeout_ms,
                 int *status_out, kp_buf_t *body);
 

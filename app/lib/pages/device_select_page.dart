@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../models/printer_device.dart';
 import '../models/probe_step.dart';
+import '../models/scanner_caps.dart';
 import '../services/mikuprint_ffi.dart';
 import '../services/network_guard.dart';
 import '../theme/app_theme.dart';
@@ -73,12 +74,13 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         _error = null;
       });
       return;
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _phase = _Phase.idle;
         _failed = true;
-        _error = null;
+        // 真正的错误照原样显示，别再伪装成「扫描超时」。
+        _error = '$e'.replaceFirst('Bad state: ', '');
       });
       return;
     }
@@ -89,8 +91,14 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         ..clear()
         ..addAll(result.where((d) => !d.isCups)); // Linux 桌面 CUPS 默认隐藏
       _phase = _Phase.idle;
-      if (_found.isEmpty) _error = '未发现打印机';
     });
+    if (_found.isEmpty) {
+      final subnet = await MikuPrintCore.subnetInBackground();
+      if (!mounted) return;
+      setState(() {
+        _error = subnet.isEmpty ? '未发现打印机' : '未发现打印机（网段 $subnet）';
+      });
+    }
   }
 
   /// 阶段 2：用户点选后才探测。631 与 9100 同时进行，逐条打勾。
@@ -145,7 +153,17 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     _setStep(2, (raw?.rc ?? -1) == 0 ? StepStatus.done : StepStatus.failed,
         note: raw?.model);
 
-    if (dev.hasScanner) _setStep(3, StepStatus.done, note: '支持扫描');
+    // 扫描单元也在这里判：能取到 eSCL 能力才知道平板/送稿器与双面。
+    ScannerCaps? caps;
+    if (dev.hasScanner) {
+      _setStep(3, StepStatus.running);
+      caps = await MikuPrintCore.scannerCapsInBackground(dev.ip);
+      if (!mounted) return;
+      _setStep(3, StepStatus.done,
+          note: caps == null ? '支持扫描' : _capsSummary(caps));
+    } else {
+      _setStep(3, StepStatus.done, note: '没有扫描单元');
+    }
 
     final usable = (ipp != null ? PortMask.ipp631 : 0) |
         ((raw?.rc ?? -1) == 0 ? PortMask.raw9100 : 0);
@@ -192,7 +210,16 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     );
 
     setState(() => _phase = _Phase.idle);
-    await _showProfileSheet(profile);
+    await _showProfileSheet(profile, caps);
+  }
+
+  String _capsSummary(ScannerCaps c) {
+    final parts = <String>[
+      if (c.hasPlaten) '平板',
+      if (c.hasAdfSimplex) '送稿器',
+      if (c.hasAdfDuplex) '送稿器双面',
+    ];
+    return parts.isEmpty ? '支持扫描' : parts.join(' + ');
   }
 
   void _setStep(int i, StepStatus status, {String? note}) {
@@ -202,14 +229,14 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     });
   }
 
-  Future<void> _showProfileSheet(PrinterProfile p) async {
+  Future<void> _showProfileSheet(PrinterProfile p, [ScannerCaps? caps]) async {
     final use = await showModalBottomSheet<bool>(
       context: context,
       backgroundColor: MikuColors.card,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
-      builder: (_) => _ProfileSheet(profile: p),
+      builder: (_) => _ProfileSheet(profile: p, scanner: caps),
     );
     if (use == true && mounted) {
       Navigator.of(context).pop(p);
@@ -591,8 +618,24 @@ class _DeviceTile extends StatelessWidget {
 
 class _ProfileSheet extends StatelessWidget {
   final PrinterProfile profile;
+  final ScannerCaps? scanner;
 
-  const _ProfileSheet({required this.profile});
+  const _ProfileSheet({required this.profile, this.scanner});
+
+  String get _scannerLabel {
+    final s = scanner;
+    if (s == null) return '支持扫描';
+    final parts = <String>[
+      if (s.hasPlaten) '平板',
+      if (s.hasAdfSimplex) '送稿器',
+      if (s.hasAdfDuplex) '送稿器双面',
+    ];
+    final r = s.resolutions;
+    if (r.isNotEmpty) {
+      parts.add(r.length == 1 ? '${r.first} dpi' : '${r.first}–${r.last} dpi');
+    }
+    return parts.isEmpty ? '支持扫描' : parts.join(' · ');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -612,6 +655,7 @@ class _ProfileSheet extends StatelessWidget {
             _Row(label: '支持格式', value: profile.formatLabel),
             _Row(label: '双面', value: profile.duplexLabel),
             _Row(label: '色彩', value: profile.colorLabel),
+            if (profile.hasScanner) _Row(label: '扫描', value: _scannerLabel),
             _Row(label: '状态', value: profile.runState),
             if (profile.status.isNotEmpty && !profile.status.startsWith('none'))
               _Row(label: '详情', value: profile.status),

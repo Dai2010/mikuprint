@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 
 import '../models/printer_device.dart';
+import '../models/scanner_caps.dart';
 
 /// core/include/mikuprint.h 的 Dart 侧镜像。
 ///
@@ -88,6 +89,48 @@ typedef _PrintNative = Int32 Function(Pointer<Utf8>, Uint8, Uint32, Pointer<Uint
 typedef _PrintDart = int Function(Pointer<Utf8>, int, int, Pointer<Uint8>,
     int, int, int, int, int, Pointer<Utf8>, int);
 
+base class _ScannerCaps extends Struct {
+  @Uint8()
+  external int hasPlaten;
+  @Uint8()
+  external int hasAdfSimplex;
+  @Uint8()
+  external int hasAdfDuplex;
+  @Uint8()
+  external int hasRgb;
+  @Uint8()
+  external int hasGray;
+  @Uint8()
+  external int hasBw;
+  @Int32()
+  external int maxWidth;
+  @Int32()
+  external int maxHeight;
+  @Uint8()
+  external int resolutionCount;
+  @Array(8)
+  external Array<Uint16> resolutions;
+}
+
+typedef _CapsNative = Int32 Function(Pointer<Utf8>, Int32, Pointer<_ScannerCaps>);
+typedef _CapsDart = int Function(Pointer<Utf8>, int, Pointer<_ScannerCaps>);
+
+typedef _BeginNative = Int32 Function(Pointer<Utf8>, Uint8, Uint8, Int32, Int32,
+    Int32, Pointer<Utf8>, Int32, Pointer<Utf8>, Int32);
+typedef _BeginDart = int Function(Pointer<Utf8>, int, int, int, int,
+    int, Pointer<Utf8>, int, Pointer<Utf8>, int);
+
+typedef _NextNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>,
+    Int32, Pointer<Utf8>, Int32, Pointer<Utf8>, Int32);
+typedef _NextDart = int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>,
+    int, Pointer<Utf8>, int, Pointer<Utf8>, int);
+
+typedef _SubnetNative = Int32 Function(Pointer<Utf8>, Int32);
+typedef _SubnetDart = int Function(Pointer<Utf8>, int);
+
+typedef ScanBeginResult = ({String job, String error});
+typedef ScanPageResult = ({int rc, String path, String error});
+
 class MikuPrintCore {
   final DynamicLibrary _lib;
   late final _ScanDart _scan;
@@ -95,6 +138,10 @@ class MikuPrintCore {
   late final _IppDart _probeIpp;
   late final _RawDart _probeRaw;
   late final _PrintDart _print;
+  late final _CapsDart _caps;
+  late final _BeginDart _scanBegin;
+  late final _NextDart _scanNext;
+  late final _SubnetDart _subnet;
 
   MikuPrintCore._(this._lib) {
     _scan = _lib.lookupFunction<_ScanNative, _ScanDart>('kp_scan_lan');
@@ -102,6 +149,10 @@ class MikuPrintCore {
     _probeIpp = _lib.lookupFunction<_IppNative, _IppDart>('kp_probe_ipp');
     _probeRaw = _lib.lookupFunction<_RawNative, _RawDart>('kp_probe_raw');
     _print = _lib.lookupFunction<_PrintNative, _PrintDart>('kp_print_rgba');
+    _caps = _lib.lookupFunction<_CapsNative, _CapsDart>('kp_scanner_capabilities');
+    _scanBegin = _lib.lookupFunction<_BeginNative, _BeginDart>('kp_scan_begin');
+    _scanNext = _lib.lookupFunction<_NextNative, _NextDart>('kp_scan_next');
+    _subnet = _lib.lookupFunction<_SubnetNative, _SubnetDart>('kp_local_subnet');
   }
 
   /// 先按平台找随包 .so，再退回系统路径。
@@ -152,8 +203,20 @@ class MikuPrintCore {
   }) {
     return Isolate.run(() {
       final core = MikuPrintCore.tryLoad();
-      if (core == null) return const <DiscoveredDevice>[];
+      // 以前这里静默返回空列表，界面只会说「未发现打印机」，
+      // 把 native 加载失败伪装成网络问题。直接抛出去。
+      if (core == null) {
+        throw StateError('libmikuprint.so 加载失败');
+      }
       return core.scanLanSync(subnet: subnet, timeoutMs: timeoutMs);
+    });
+  }
+
+  /// 本机网段，拿不到时空串。
+  static Future<String> subnetInBackground() {
+    return Isolate.run(() {
+      final core = MikuPrintCore.tryLoad();
+      return core?.localSubnet() ?? '';
     });
   }
 
@@ -325,6 +388,158 @@ class MikuPrintCore {
       calloc.free(buf);
       calloc.free(err);
     }
+  }
+
+  /// 本机所在网段（a.b.c.0/24），取不到时返回空串。
+  String localSubnet() {
+    final buf = calloc<Uint8>(64);
+    try {
+      if (_subnet(buf.cast<Utf8>(), 64) != 0) return '';
+      return _strAt(buf, 64);
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  /// eSCL 扫描能力。null 表示这台设备不给读（或不是 eSCL）。
+  ScannerCaps? scannerCapsSync(String ip, {int timeoutMs = 4000}) {
+    final c = calloc<_ScannerCaps>();
+    final ipn = ip.toNativeUtf8();
+    try {
+      if (_caps(ipn, timeoutMs, c) != 0) return null;
+      final r = c.ref;
+      final res = <int>[];
+      for (var i = 0; i < r.resolutionCount && i < 8; i++) {
+        res.add(r.resolutions[i]);
+      }
+      return ScannerCaps(
+        hasPlaten: r.hasPlaten != 0,
+        hasAdfSimplex: r.hasAdfSimplex != 0,
+        hasAdfDuplex: r.hasAdfDuplex != 0,
+        hasRgb: r.hasRgb != 0,
+        hasGray: r.hasGray != 0,
+        hasBw: r.hasBw != 0,
+        maxWidth: r.maxWidth,
+        maxHeight: r.maxHeight,
+        resolutions: res.isEmpty ? const [150, 300] : res,
+      );
+    } finally {
+      calloc.free(ipn);
+      calloc.free(c);
+    }
+  }
+
+  static Future<ScannerCaps?> scannerCapsInBackground(String ip) {
+    return Isolate.run(() {
+      final core = MikuPrintCore.tryLoad();
+      return core?.scannerCapsSync(ip);
+    });
+  }
+
+  /// 建立扫描作业。成功时 job 为作业路径。
+  ScanBeginResult scanBeginSync({
+    required String ip,
+    required int source,
+    required int color,
+    required int dpi,
+    required int width,
+    required int height,
+  }) {
+    final ipn = ip.toNativeUtf8();
+    final job = calloc<Uint8>(256);
+    final err = calloc<Uint8>(192);
+    try {
+      final rc = _scanBegin(ipn, source, color, dpi, width, height,
+          job.cast<Utf8>(), 256, err.cast<Utf8>(), 192);
+      if (rc == 0) {
+        return (job: _strAt(job, 256), error: '');
+      }
+      final msg = _strAt(err, 192);
+      return (job: '', error: msg.isEmpty ? '开始扫描失败' : msg);
+    } finally {
+      calloc.free(ipn);
+      calloc.free(job);
+      calloc.free(err);
+    }
+  }
+
+  static Future<ScanBeginResult> scanBeginInBackground({
+    required String ip,
+    required int source,
+    required int color,
+    required int dpi,
+    required int width,
+    required int height,
+  }) {
+    return Isolate.run(() {
+      final core = MikuPrintCore.tryLoad();
+      if (core == null) {
+        return (job: '', error: 'libmikuprint.so 加载失败');
+      }
+      return core.scanBeginSync(
+        ip: ip,
+        source: source,
+        color: color,
+        dpi: dpi,
+        width: width,
+        height: height,
+      );
+    });
+  }
+
+  /// 取下一页，写进 dir/page-NN.ext。rc: 1 有页 / 0 结束 / -1 出错。
+  ScanPageResult scanNextSync({
+    required String ip,
+    required String jobPath,
+    required String dir,
+    required int index,
+  }) {
+    final ipn = ip.toNativeUtf8();
+    final jobn = jobPath.toNativeUtf8();
+    final dirn = dir.toNativeUtf8();
+    final saved = calloc<Uint8>(512);
+    final err = calloc<Uint8>(192);
+    try {
+      final rc = _scanNext(ipn, jobn, dirn, index,
+          saved.cast<Utf8>(), 512, err.cast<Utf8>(), 192);
+      final msg = _strAt(err, 192);
+      return (
+        rc: rc,
+        path: rc > 0 ? _strAt(saved, 512) : '',
+        error: rc < 0 ? (msg.isEmpty ? '扫描失败' : msg) : '',
+      );
+    } finally {
+      calloc.free(ipn);
+      calloc.free(jobn);
+      calloc.free(dirn);
+      calloc.free(saved);
+      calloc.free(err);
+    }
+  }
+
+  static Future<ScanPageResult> scanNextInBackground({
+    required String ip,
+    required String jobPath,
+    required String dir,
+    required int index,
+  }) {
+    return Isolate.run(() {
+      final core = MikuPrintCore.tryLoad();
+      if (core == null) {
+        return (rc: -1, path: '', error: 'libmikuprint.so 加载失败');
+      }
+      return core.scanNextSync(ip: ip, jobPath: jobPath, dir: dir, index: index);
+    });
+  }
+
+  static String _strAt(Pointer<Uint8> p, int max) {
+    final chars = <int>[];
+    for (var i = 0; i < max - 1; i++) {
+      final c = p[i];
+      if (c == 0) break;
+      chars.add(c);
+    }
+    return String.fromCharCodes(chars);
   }
 
   static String _str(Array<Uint8> a, int max) {
