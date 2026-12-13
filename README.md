@@ -55,7 +55,7 @@ make                     # build/libmikuprint.so, build/kpcli
 
 ```sh
 cd app
-flutter create --platforms=android --org org.lostone --project-name mikuprint .
+flutter create --platforms=android --org org.dai2010 --project-name mikuprint .
 # 核心库交叉编译到 jniLibs/arm64-v8a/libmikuprint.so
 flutter build apk --release --target-platform android-arm64
 ```

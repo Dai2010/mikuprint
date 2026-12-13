@@ -26,7 +26,7 @@ jobs:
       # 仓库里只提交 Dart 与 C 源码，android 工程每次由 flutter create 生成。
       - name: Scaffold Android project
         working-directory: app
-        run: flutter create --platforms=android --org org.lostone --project-name mikuprint .
+        run: flutter create --platforms=android --org org.dai2010 --project-name mikuprint .
 
       # flutter create 默认 compileSdk 34，插件已要求 36。
       - name: Bump compileSdk
