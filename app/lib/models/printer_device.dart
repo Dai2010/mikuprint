@@ -1,0 +1,114 @@
+/// 与 core/include/kamiprint.h 一一对应。
+
+enum DuplexCapability { unknown, simplexOnly, supported }
+
+enum ColorCapability { unknown, mono, color }
+
+class PortMask {
+  static const none = 0;
+  static const ipp631 = 1 << 0;
+  static const raw9100 = 1 << 1;
+}
+
+/// 阶段 1：局域网扫描结果，一个 IP 一条。
+class DiscoveredDevice {
+  final String ip;
+  final String rawName;
+  final String uuid;
+  final int openPorts;
+  final String mdnsPdl;
+  final String mdnsTy;
+  final bool isCups;
+
+  const DiscoveredDevice({
+    required this.ip,
+    this.rawName = '',
+    this.uuid = '',
+    required this.openPorts,
+    this.mdnsPdl = '',
+    this.mdnsTy = '',
+    this.isCups = false,
+  });
+
+  /// 扫不出名字就显示「未命名设备」。
+  String get displayName => rawName.trim().isEmpty ? '未命名设备' : rawName.trim();
+
+  bool get has631 => (openPorts & PortMask.ipp631) != 0;
+  bool get has9100 => (openPorts & PortMask.raw9100) != 0;
+
+  String get portLabel {
+    final parts = <String>[];
+    if (has631) parts.add('631');
+    if (has9100) parts.add('9100');
+    return parts.join(' · ');
+  }
+}
+
+/// 阶段 2：选中设备后探测出的能力档案。
+class PrinterProfile {
+  final String ip;
+  final String rawName;
+  final String model;
+  final String uuid;
+  final int openPorts;
+  final int usableProtocols;
+  final int preferredProtocol;
+  final List<String> formats;
+  final DuplexCapability duplex;
+  final ColorCapability color;
+  final String status;
+  final bool acceptingJobs;
+  bool online;
+
+  PrinterProfile({
+    required this.ip,
+    required this.rawName,
+    this.model = '',
+    this.uuid = '',
+    required this.openPorts,
+    required this.usableProtocols,
+    required this.preferredProtocol,
+    required this.formats,
+    required this.duplex,
+    required this.color,
+    this.status = '',
+    this.acceptingJobs = true,
+    this.online = true,
+  });
+
+  String get displayName => rawName.trim().isEmpty ? '未命名设备' : rawName.trim();
+
+  String get protocolLabel {
+    final parts = <String>[];
+    if ((usableProtocols & PortMask.ipp631) != 0) parts.add('IPP 631');
+    if ((usableProtocols & PortMask.raw9100) != 0) parts.add('Raw 9100');
+    return parts.isEmpty ? '未知' : parts.join(' / ');
+  }
+
+  String get preferredLabel =>
+      (preferredProtocol & PortMask.ipp631) != 0 ? 'IPP 631' : 'Raw 9100';
+
+  String get duplexLabel => switch (duplex) {
+        DuplexCapability.supported => '支持双面',
+        DuplexCapability.simplexOnly => '仅单面',
+        DuplexCapability.unknown => '双面未知',
+      };
+
+  String get colorLabel => switch (color) {
+        ColorCapability.color => '彩色',
+        ColorCapability.mono => '黑白',
+        ColorCapability.unknown => '色彩未知',
+      };
+
+  String get formatLabel => formats.isEmpty ? '未探测到' : formats.join(' / ');
+
+  /// 「脱机」「缺纸」这类短提示，空字符串表示正常。
+  String get problemLabel {
+    if (!online) return '脱机';
+    if (!acceptingJobs) return '不接收作业';
+    if (status.contains('media-empty')) return '缺纸';
+    if (status.contains('media-jam')) return '卡纸';
+    if (status.contains('door-open')) return '舱门未关';
+    return '';
+  }
+}

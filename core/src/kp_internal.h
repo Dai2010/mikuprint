@@ -1,0 +1,53 @@
+#ifndef KP_INTERNAL_H
+#define KP_INTERNAL_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include "../include/kamiprint.h"
+
+#define KP_MAX_DEV 128
+#define KP_IO_TIMEOUT 3000
+
+long long kp_now_ms(void);
+int kp_str_eqi(const char *a, const char *b);
+void kp_trim(char *s);
+int kp_ip4_parse(const char *s, uint32_t *out);
+void kp_ip4_format(uint32_t ip, char *buf, size_t n);
+
+/* Growable byte buffer. */
+typedef struct {
+    char  *p;
+    size_t len, cap;
+} kp_buf_t;
+
+void kp_buf_free(kp_buf_t *b);
+int  kp_buf_add(kp_buf_t *b, const void *data, size_t n);
+int  kp_buf_adds(kp_buf_t *b, const char *s);
+int  kp_buf_addf(kp_buf_t *b, const char *fmt, ...);
+
+/* TCP helpers. */
+int  kp_tcp_connect(const char *ip, int port, int timeout_ms);
+int  kp_tcp_send_all(int fd, const void *data, size_t n);
+/* Reads until EOF or timeout; returns bytes read or -1. */
+long kp_tcp_read_all(int fd, kp_buf_t *out, int timeout_ms);
+
+/* MD5 (RFC 1321). */
+void kp_md5(const void *data, size_t n, unsigned char out[16]);
+void kp_md5_hex(const char *s, char out[33]);
+
+/* mDNS: fills name/pdl/ty/uuid for hosts found on the /24. */
+void kp_mdns_collect(kp_discovered_device_t *list, int n, int listen_ms);
+
+/* IPP. */
+int kp_ipp_get_attributes(const char *ip, int timeout_ms,
+                          kp_device_profile_t *out);
+int kp_ipp_state_only(const char *ip, int timeout_ms,
+                      char *status, size_t status_sz,
+                      uint8_t *accepting);
+
+/* Raw 9100 PJL probe. */
+int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
+                     char *model, size_t model_sz,
+                     uint32_t *formats);
+
+#endif

@@ -1,0 +1,186 @@
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:ffi/ffi.dart';
+
+import '../models/printer_device.dart';
+
+/// core/include/kamiprint.h 的 Dart 侧镜像。
+///
+/// sizeOf 必须与 C 结构体一致，改 C 头就同步改这里。
+/// 当前按 64 位对齐估算，落 Android/Linux 前用 kp_sizeof_* 校验一次。
+class _DiscoveredDevice extends Struct {
+  @Array(46)
+  external Array<Uint8> ip;
+  @Array(128)
+  external Array<Uint8> name;
+  @Array(64)
+  external Array<Uint8> uuid;
+  @Uint8()
+  external int openPorts;
+  @Array(256)
+  external Array<Uint8> mdnsPdl;
+  @Array(128)
+  external Array<Uint8> mdnsTy;
+  @Uint8()
+  external int isCups;
+}
+
+class _DeviceProfile extends Struct {
+  @Array(46)
+  external Array<Uint8> ip;
+  @Array(128)
+  external Array<Uint8> name;
+  @Array(64)
+  external Array<Uint8> uuid;
+  @Array(128)
+  external Array<Uint8> model;
+  @Uint8()
+  external int openPorts;
+  @Uint8()
+  external int usableProtocols;
+  @Uint8()
+  external int preferredProtocol;
+  @Uint32()
+  external int supportedFormats;
+  @Int32()
+  external int duplex;
+  @Int32()
+  external int color;
+  @Array(192)
+  external Array<Uint8> status;
+  @Uint8()
+  external int acceptingJobs;
+  @Uint8()
+  external int colorDeclared;
+}
+
+typedef _ScanNative = Int32 Function(
+    Pointer<Utf8>, Int32, Pointer<_DiscoveredDevice>, Int32, Pointer<Void>, Pointer<Void>);
+typedef _ScanDart = int Function(
+    Pointer<Utf8>, int, Pointer<_DiscoveredDevice>, int, Pointer<Void>, Pointer<Void>);
+
+typedef _ProbeNative = Int32 Function(Pointer<_DiscoveredDevice>, Int32, Pointer<_DeviceProfile>);
+typedef _ProbeDart = int Function(Pointer<_DiscoveredDevice>, int, Pointer<_DeviceProfile>);
+
+class KamiPrintCore {
+  final DynamicLibrary _lib;
+  late final _ScanDart _scan;
+  late final _ProbeDart _probe;
+
+  KamiPrintCore._(this._lib) {
+    _scan = _lib.lookupFunction<_ScanNative, _ScanDart>('kp_scan_lan');
+    _probe = _lib.lookupFunction<_ProbeNative, _ProbeDart>('kp_probe_device');
+  }
+
+  /// 先按平台找随包 .so，再退回系统路径。
+  /// TODO: Android 打包时把 build/libkamiprint.so 放进 jniLibs，
+  ///       Linux 放 /usr/lib/kamiprint/ 或 app 目录旁。
+  static KamiPrintCore? tryLoad() {
+    for (final name in ['libkamiprint.so', 'kamiprint']) {
+      try {
+        return KamiPrintCore._(DynamicLibrary.open(name));
+      } catch (_) {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  Future<List<DiscoveredDevice>> scanLan({String? subnet, int timeoutMs = 900}) async {
+    const max = 128;
+    final arr = calloc<_DiscoveredDevice>(max);
+    final net = subnet == null ? nullptr : subnet.toNativeUtf8();
+    try {
+      final n = _scan(net, timeoutMs, arr, max, nullptr, nullptr);
+      if (n <= 0) return const [];
+      return List.generate(n, (i) {
+        final d = arr[i];
+        return DiscoveredDevice(
+          ip: _str(d.ip, 46),
+          rawName: _str(d.name, 128),
+          uuid: _str(d.uuid, 64),
+          openPorts: d.openPorts,
+          mdnsPdl: _str(d.mdnsPdl, 256),
+          mdnsTy: _str(d.mdnsTy, 128),
+          isCups: d.isCups != 0,
+        );
+      });
+    } finally {
+      if (net != nullptr) calloc.free(net);
+      calloc.free(arr);
+    }
+  }
+
+  Future<PrinterProfile?> probe(DiscoveredDevice dev, {int timeoutMs = 4000}) async {
+    final d = calloc<_DiscoveredDevice>();
+    final p = calloc<_DeviceProfile>();
+    try {
+      _writeStr(d.ref.ip, 46, dev.ip);
+      _writeStr(d.ref.name, 128, dev.rawName);
+      _writeStr(d.ref.uuid, 64, dev.uuid);
+      _writeStr(d.ref.mdnsPdl, 256, dev.mdnsPdl);
+      d.ref.openPorts = dev.openPorts;
+
+      final rc = _probe(d, timeoutMs, p);
+      if (rc != 0) return null;
+      final r = p.ref;
+
+      return PrinterProfile(
+        ip: _str(r.ip, 46),
+        rawName: _str(r.name, 128),
+        model: _str(r.model, 128),
+        uuid: _str(r.uuid, 64),
+        openPorts: r.openPorts,
+        usableProtocols: r.usableProtocols,
+        preferredProtocol: r.preferredProtocol,
+        formats: _decodeFormats(r.supportedFormats),
+        duplex: DuplexCapability.values[r.duplex.clamp(0, 2)],
+        color: ColorCapability.values[r.color.clamp(0, 2)],
+        status: _str(r.status, 192),
+        acceptingJobs: r.acceptingJobs != 0,
+      );
+    } finally {
+      calloc.free(d);
+      calloc.free(p);
+    }
+  }
+
+  static String _str(Array<Uint8> a, int max) {
+    final buf = StringBuffer();
+    for (var i = 0; i < max; i++) {
+      final c = a[i];
+      if (c == 0) break;
+      buf.writeCharCode(c);
+    }
+    return buf.toString();
+  }
+
+  static void _writeStr(Array<Uint8> a, int max, String s) {
+    final bytes = s.codeUnits;
+    for (var i = 0; i < max - 1 && i < bytes.length; i++) {
+      a[i] = bytes[i] & 0xFF;
+    }
+    a[bytes.length < max ? bytes.length : max - 1] = 0;
+  }
+
+  static List<String> _decodeFormats(int mask) {
+    const names = ['URF', 'PWG', 'PCLm', 'PDF', 'PCL6', 'PCL5', 'HBP'];
+    final out = <String>[];
+    for (var i = 0; i < names.length; i++) {
+      if ((mask & (1 << i)) != 0) out.add(names[i]);
+    }
+    return out;
+  }
+}
+
+/// 开发期兜底：没有 .so 时给假数据，保证 UI 能跑。
+/// TODO: 真机联调后删掉。
+class MockBackend {
+  static List<DiscoveredDevice> devices() => const [
+        DiscoveredDevice(
+            ip: '192.168.2.110', rawName: 'DCP-T426W', openPorts: 3, mdnsPdl: 'image/pwg-raster'),
+        DiscoveredDevice(ip: '192.168.1.137', rawName: '', openPorts: 3),
+        DiscoveredDevice(ip: '192.168.0.3', rawName: 'HP LaserJet Pro 400', openPorts: 2),
+      ];
+}

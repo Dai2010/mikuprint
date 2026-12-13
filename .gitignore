@@ -1,0 +1,13 @@
+build/
+core/src/*.o
+*.o
+*.a
+*.so
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+app/build/
+app/android/.gradle/
+app/ios/Pods/
+.idea/
+.vscode/

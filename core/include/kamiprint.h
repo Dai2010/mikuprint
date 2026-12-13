@@ -1,0 +1,100 @@
+/*
+ * kamiprint - LAN printer discovery and printing
+ * Copyright (C) 2026 Dai2010
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+#ifndef KAMIPRINT_H
+#define KAMIPRINT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Ports are aggregated per IP: one device, one entry, both ports in the mask. */
+enum {
+    KP_PORT_NONE     = 0,
+    KP_PORT_IPP_631  = 1 << 0,
+    KP_PORT_RAW_9100 = 1 << 1
+};
+
+enum {
+    KP_FMT_NONE = 0,
+    KP_FMT_URF  = 1 << 0,
+    KP_FMT_PWG  = 1 << 1,
+    KP_FMT_PCLM = 1 << 2,
+    KP_FMT_PDF  = 1 << 3,
+    KP_FMT_PCL6 = 1 << 4,
+    KP_FMT_PCL5 = 1 << 5,
+    KP_FMT_HBP  = 1 << 6
+};
+
+typedef enum {
+    KP_DUPLEX_UNKNOWN      = 0,
+    KP_DUPLEX_SIMPLEX_ONLY = 1,
+    KP_DUPLEX_SUPPORTED    = 2
+} kp_duplex_t;
+
+typedef enum {
+    KP_COLOR_UNKNOWN = 0,
+    KP_COLOR_MONO    = 1,
+    KP_COLOR_COLOR   = 2
+} kp_color_t;
+
+/* Stage 1 output. */
+typedef struct {
+    char    ip[46];
+    char    name[128];      /* empty -> UI shows the untitled placeholder */
+    char    uuid[64];
+    uint8_t open_ports;     /* KP_PORT_* */
+    char    mdns_pdl[256];  /* pdl= from mDNS TXT */
+    char    mdns_ty[128];   /* ty= from mDNS TXT */
+    uint8_t is_cups;        /* 631 only and speaks CUPS -> hidden by default */
+} kp_discovered_device_t;
+
+/* Stage 2 output. */
+typedef struct {
+    char        ip[46];
+    char        name[128];
+    char        uuid[64];
+    char        model[128];
+    uint8_t     open_ports;
+    uint8_t     usable_protocols;
+    uint8_t     preferred_protocol;
+    uint32_t    supported_formats;
+    kp_duplex_t duplex;
+    kp_color_t  color;
+    char        status[192];   /* printer-state-reasons, comma joined */
+    uint8_t     accepting_jobs;
+    uint8_t     color_declared; /* device claims colour support */
+} kp_device_profile_t;
+
+typedef void (*kp_progress_fn)(int scanned, int total, void *ud);
+
+/* Derive the local /24 prefix as "a.b.c.0/24" into buf. Returns 0 on success. */
+int kp_local_subnet(char *buf, size_t n);
+
+/* Stage 1: scan 631 and 9100 across the /24. Never writes to 9100. */
+int kp_scan_lan(const char *subnet, int timeout_ms,
+                kp_discovered_device_t *out, int max,
+                kp_progress_fn fn, void *ud);
+
+/* Stage 2: probe 631 and 9100 concurrently for one device. */
+int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
+                    kp_device_profile_t *out);
+
+/* Human readable helpers. */
+const char *kp_format_name(uint32_t bit);
+void kp_formats_to_string(uint32_t mask, char *buf, size_t n);
+const char *kp_protocol_name(uint8_t port_bit);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

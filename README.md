@@ -1,0 +1,48 @@
+# kamiprint
+
+Android 与 Linux 上的局域网打印工具。不依赖 CUPS，自己找打印机、自己探能力、自己发作业。
+
+## 结构
+
+```
+core/                     C11 核心库（libkamiprint.so / .a）
+  include/kamiprint.h     公开 API
+  src/net.c               TCP、本机网段推导
+  src/scan.c              阶段 1：/24 上 631 + 9100 并发扫描
+  src/mdns.c              阶段 1：mDNS 取名与 pdl=
+  src/ipp.c               阶段 2：IPP Get-Printer-Attributes + Digest
+  src/pjl.c               阶段 2：9100 PJL INFO ID
+  src/probe.c             阶段 2：631 与 9100 并发探测
+  src/md5.c               Digest 用的 MD5
+cli/kpcli.c               联调命令：scan / probe
+app/                      Flutter 界面（Android + Linux）
+```
+
+## 两阶段
+
+1. **扫描**（`kp_scan_lan`）：只连 631 与 9100，**9100 只握手不写字节**，不会把打印机唤醒打废纸。同一 IP 的多个端口合并进一条记录。
+2. **探测**（`kp_probe_device`）：用户点选设备后才做，631 与 9100 双线程同时进行，取回型号、UUID、支持格式、单双面、彩色/黑白、缺纸等状态。协议优先级 631 优先，不可用自动落 9100。
+
+## 构建
+
+```sh
+make                     # build/libkamiprint.so, build/kpcli
+./build/kpcli scan       # 扫当前 /24
+./build/kpcli probe 192.168.2.110
+```
+
+## 当前进度
+
+- [x] 骨架与构建
+- [x] 阶段 1 端口扫描（631/9100 聚合去重）
+- [x] 阶段 2 并发探测框架
+- [x] Flutter 首页与设备页（空态、列表、扫描、探测结果）
+- [ ] mDNS 解析（名字、pdl=）
+- [ ] IPP Get-Printer-Attributes + Digest 认证
+- [ ] 9100 PJL 探测与型号映射
+- [ ] 桌面 CUPS 过滤
+- [ ] URF / PWG / PCL6 编码与提交
+
+## 许可
+
+GPL-3.0
