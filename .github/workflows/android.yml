@@ -37,8 +37,39 @@ jobs:
             core/src/*.c
           ls -lh app/android/app/src/main/jniLibs/arm64-v8a/
 
+      # Maven Central 对 CI 出口常常 429，换镜像再拉依赖。
+      - name: Gradle mirrors
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/mirrors.gradle" <<'EOF'
+          def MIRRORS = [
+            'https://maven-central.storage-download.googleapis.com/maven2/',
+            'https://maven.aliyun.com/repository/public',
+            'https://maven.aliyun.com/repository/google',
+            'https://maven.aliyun.com/repository/gradle-plugin',
+            'https://repo.huaweicloud.com/repository/maven/',
+          ]
+
+          settingsEvaluated { s ->
+            s.pluginManagement.repositories {
+              MIRRORS.each { u -> maven { url u; allowInsecureProtocol = false } }
+              gradlePluginPortal()
+            }
+          }
+
+          allprojects {
+            buildscript {
+              repositories { MIRRORS.each { u -> maven { url u } } }
+            }
+            repositories { MIRRORS.each { u -> maven { url u } } }
+          }
+          EOF
+          cat "$HOME/.gradle/init.d/mirrors.gradle" | head -3
+
       - name: Build APK
         working-directory: app
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000 -Dorg.gradle.daemon=false"
         run: |
           flutter pub get
           flutter build apk --release --target-platform android-arm64
