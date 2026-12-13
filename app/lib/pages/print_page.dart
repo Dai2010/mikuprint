@@ -610,6 +610,37 @@ class _PrintPageState extends State<PrintPage> {
       );
     }
 
+    // 文档本来就是 A4、纸型也是 A4 时，排版是恒等变换 —— 直接给矢量预览，
+    // 别走「渲染成位图再贴一次」那条路，贴一次就糊一次。
+    final doc = _doc;
+    if (!_isImage && doc != null && doc.pages.isNotEmpty && _opts.pagesPerSheet <= 1) {
+      final p0 = doc.pages.first;
+      final srcAspect = p0.width / p0.height;
+      final paperAspect = _opts.paper.width300 / _opts.paper.height300;
+      if ((srcAspect - paperAspect).abs() < 0.02) {
+        return Stack(
+          children: [
+            PdfViewer.file(_path!),
+            if (_error != null)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  color: Colors.black87,
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    _error!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: MikuColors.warn, fontSize: 13),
+                  ),
+                ),
+              ),
+          ],
+        );
+      }
+    }
+
     // 预览按屏幕实际像素渲染，别拿固定的 900 px 去拉伸。
     final mq = MediaQuery.of(context);
     final pw = (mq.size.width * mq.devicePixelRatio).clamp(720, 1600).round();
