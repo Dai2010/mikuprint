@@ -26,6 +26,14 @@ jobs:
         working-directory: app
         run: flutter create --platforms=android --org org.lostone --project-name mikuprint .
 
+      # flutter create 默认 compileSdk 34，插件已要求 36。
+      - name: Bump compileSdk
+        working-directory: app/android
+        run: |
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' app/build.gradle.kts
+          sed -i 's/compileSdkVersion 34/compileSdkVersion 36/' app/build.gradle.kts || true
+          grep -n "compileSdk" app/build.gradle.kts
+
       - name: Build core for arm64-v8a
         run: |
           NDK=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* | sort -V | tail -1)
