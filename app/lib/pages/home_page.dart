@@ -90,7 +90,7 @@ class _HomePageState extends State<HomePage> {
               children: [
                 Expanded(
                   child: _MainEntry(
-                    asset: 'assets/icons/print.png',
+                    asset: 'assets/icons/print_hero.png',
                     fallback: Icons.print,
                     label: '打印',
                     enabled: _current != null,
@@ -100,7 +100,7 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(width: 14),
                 Expanded(
                   child: _MainEntry(
-                    asset: 'assets/icons/scan.png',
+                    asset: 'assets/icons/scan_hero.png',
                     fallback: Icons.document_scanner_outlined,
                     label: '扫描',
                     enabled: _current?.hasScanner ?? false,
@@ -281,12 +281,13 @@ class _MainEntry extends StatelessWidget {
         child: Column(
           children: [
             SizedBox(
-              height: 64,
+              height: 92,
               child: Image.asset(
                 asset,
+                fit: BoxFit.contain,
                 errorBuilder: (_, __, ___) => Icon(
                   fallback,
-                  size: 56,
+                  size: 64,
                   color: enabled ? MikuColors.primary : Colors.white24,
                 ),
               ),

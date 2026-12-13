@@ -264,12 +264,16 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
             Container(
               color: Colors.black54,
               alignment: Alignment.center,
-              child: const Column(
+              child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  CircularProgressIndicator(color: MikuColors.primary),
-                  SizedBox(height: 16),
-                  Text('正在扫描局域网…'),
+                  Image.asset('assets/icons/scanning_lan.png',
+                      height: 160,
+                      errorBuilder: (_, __, ___) => const SizedBox(height: 160)),
+                  const SizedBox(height: 18),
+                  const CircularProgressIndicator(color: MikuColors.primary),
+                  const SizedBox(height: 14),
+                  const Text('正在扫描局域网…'),
                 ],
               ),
             ),
@@ -404,6 +408,14 @@ class _StepPanel extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Center(
+            child: Image.asset(
+              failed ? 'assets/icons/failed.png' : 'assets/icons/probing.png',
+              height: 92,
+              errorBuilder: (_, __, ___) => const SizedBox(height: 92),
+            ),
+          ),
+          const SizedBox(height: 10),
           Text(
             failed ? '配置失败' : '正在配置打印机',
             style: TextStyle(
@@ -473,19 +485,11 @@ class _ScanFailedState extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Container(
-            width: 108,
-            height: 108,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: MikuColors.card,
-              border: Border.all(color: Colors.white70, width: 6),
-            ),
-            alignment: Alignment.center,
-            child: const Text(
-              '!',
-              style: TextStyle(fontSize: 58, fontWeight: FontWeight.w700, height: 1.1),
-            ),
+          Image.asset(
+            'assets/icons/failed.png',
+            height: 150,
+            errorBuilder: (_, __, ___) => const Icon(Icons.error_outline,
+                size: 96, color: MikuColors.danger),
           ),
           const SizedBox(height: 26),
           Text(

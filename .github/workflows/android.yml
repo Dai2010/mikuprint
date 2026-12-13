@@ -1,0 +1,81 @@
+name: android
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # 仓库里只提交 Dart 与 C 源码，android 工程每次由 flutter create 生成。
+      - name: Scaffold Android project
+        working-directory: app
+        run: flutter create --platforms=android --org org.lostone --project-name mikuprint .
+
+      - name: Build core for arm64-v8a
+        run: |
+          NDK=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* | sort -V | tail -1)
+          CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          mkdir -p app/android/app/src/main/jniLibs/arm64-v8a
+          "$CLANG" -shared -fPIC -O2 -std=c11 -pthread \
+            -Icore/include \
+            -o app/android/app/src/main/jniLibs/arm64-v8a/libmikuprint.so \
+            core/src/*.c
+          ls -lh app/android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Build APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+
+      - name: Prepare keystore
+        id: ks
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::KEYSTORE_BASE64 未设置，只产出未签名 APK"
+          fi
+
+      - name: Sign APK
+        if: steps.ks.outputs.ready == 'true'
+        env:
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -p -f 4 \
+            app/build/app/outputs/flutter-apk/app-release.apk aligned.apk
+          "$BT/apksigner" sign \
+            --ks "$RUNNER_TEMP/release.jks" \
+            --ks-key-alias mikuprint \
+            --ks-pass "pass:$STORE_PASSWORD" \
+            --key-pass "pass:$STORE_PASSWORD" \
+            --out mikuprint-signed.apk aligned.apk
+          "$BT/apksigner" verify --print-certs mikuprint-signed.apk | head -5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikuprint-apk
+          path: |
+            mikuprint-signed.apk
+            app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error

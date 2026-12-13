@@ -11,3 +11,10 @@ app/android/.gradle/
 app/ios/Pods/
 .idea/
 .vscode/
+
+# 签名材料一律不进仓库
+*.jks
+*.keystore
+keystore.env
+keystore.b64
+key.properties

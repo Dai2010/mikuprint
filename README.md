@@ -33,6 +33,33 @@ make                     # build/libmikuprint.so, build/kpcli
 ./build/kpcli probe 192.168.2.110
 ```
 
+## 构建 APK
+
+本机没有 Flutter 与 Android SDK，APK 由 GitHub Actions 出：
+
+1. 手动触发 `android` workflow，或推一个 `v*` 标签。
+2. 产物在 Actions 运行页的 Artifacts 里，名为 `mikuprint-apk`。
+
+签名需要两个仓库 Secret（Settings → Secrets and variables → Actions）：
+
+| Secret | 内容 |
+| --- | --- |
+| `KEYSTORE_BASE64` | `base64 -w0 mikuprint-release.jks` 的输出 |
+| `KEYSTORE_PASSWORD` | 密钥库口令（与 key 口令相同） |
+
+本地密钥放在 `~/.mikuprint/mikuprint-release.jks`，别名 `mikuprint`，
+口令记在 `~/.mikuprint/keystore.env`（600 权限，不进仓库）。
+没配 Secret 时 workflow 仍会产出未签名 APK，能装但不可升级。
+
+### 本地构建（需 Flutter + Android SDK）
+
+```sh
+cd app
+flutter create --platforms=android --org org.lostone --project-name mikuprint .
+# 核心库交叉编译到 jniLibs/arm64-v8a/libmikuprint.so
+flutter build apk --release --target-platform android-arm64
+```
+
 ## 当前进度
 
 - [x] 骨架与构建
