@@ -114,6 +114,14 @@ int kp_probe_raw(const char *ip, const char *mdns_pdl, int timeout_ms,
  * Returns a KP_SCAN_* mask, 0 when nothing answered. */
 uint8_t kp_scanner_probe(const char *ip, int timeout_ms);
 
+/* Printing. rgba is width*height*4 bytes, 8 bits per channel.
+ * protocol/formats come from the probed profile; the encoder is chosen from
+ * what the device itself declared. Returns 0 on success. */
+int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
+                  const uint8_t *rgba, int width, int height, int dpi,
+                  int copies, int duplex,
+                  char *err, size_t errsz);
+
 /* Human readable helpers. */
 const char *kp_format_name(uint32_t bit);
 void kp_formats_to_string(uint32_t mask, char *buf, size_t n);

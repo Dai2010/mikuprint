@@ -28,6 +28,11 @@ int  kp_buf_addf(kp_buf_t *b, const char *fmt, ...);
 /* Decode a Transfer-Encoding: chunked body in place. Returns 0 on success. */
 int  kp_dechunk(kp_buf_t *b);
 
+/* IPP Print-Job with the document appended after the attribute group. */
+int kp_ipp_send_document(const char *ip, const char *path, const char *fmt,
+                         const uint8_t *data, size_t len, int copies, int duplex,
+                         char *err, size_t errsz);
+
 /* TCP helpers. */
 int  kp_tcp_connect(const char *ip, int port, int timeout_ms);
 int  kp_tcp_send_all(int fd, const void *data, size_t n);

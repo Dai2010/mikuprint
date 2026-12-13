@@ -12,6 +12,7 @@
 
 #define IPP_OP_GET_ATTRS 0x000B
 #define TAG_OP_ATTRS     0x01
+#define TAG_JOB_ATTRS    0x02
 #define TAG_END          0x03
 
 static size_t put_u16(uint8_t *p, uint16_t v)
@@ -395,4 +396,101 @@ int kp_ipp_state_only(const char *ip, int timeout_ms,
     if (accepting)
         *accepting = p.accepting_jobs;
     return 0;
+}
+
+/* ---------- Print-Job ---------- */
+
+static size_t put_int_attr(uint8_t *buf, const char *name, int32_t v)
+{
+    size_t nl = strlen(name), o = 0;
+    buf[o++] = 0x21;
+    o += put_u16(buf + o, (uint16_t)nl);
+    memcpy(buf + o, name, nl);
+    o += nl;
+    o += put_u16(buf + o, 4);
+    buf[o++] = (uint8_t)(v >> 24);
+    buf[o++] = (uint8_t)(v >> 16);
+    buf[o++] = (uint8_t)(v >> 8);
+    buf[o++] = (uint8_t)v;
+    return o;
+}
+
+static size_t build_print_job(uint8_t *buf, const char *uri, const char *fmt,
+                              int copies, int duplex)
+{
+    size_t o = 0;
+    buf[o++] = 0x01;
+    buf[o++] = 0x01;
+    o += put_u16(buf + o, 0x0002); /* Print-Job */
+    o += put_u16(buf + o, 0);
+    o += put_u16(buf + o, 2);      /* request-id */
+
+    buf[o++] = TAG_OP_ATTRS;
+    o += put_attr(buf + o, 0x47, "attributes-charset", "utf-8", 5);
+    o += put_attr(buf + o, 0x48, "attributes-natural-language", "en", 2);
+    o += put_attr(buf + o, 0x45, "printer-uri", uri, strlen(uri));
+    o += put_attr(buf + o, 0x42, "requesting-user-name", "mikuprint", 9);
+    o += put_attr(buf + o, 0x42, "job-name", "mikuprint", 9);
+    o += put_attr(buf + o, 0x49, "document-format", fmt, strlen(fmt));
+
+    buf[o++] = TAG_JOB_ATTRS;
+    o += put_int_attr(buf + o, "copies", copies > 0 ? copies : 1);
+    const char *sides = duplex ? "two-sided-long-edge" : "one-sided";
+    o += put_attr(buf + o, 0x44, "sides", sides, strlen(sides));
+    buf[o++] = TAG_END;
+    return o;
+}
+
+int kp_ipp_send_document(const char *ip, const char *path, const char *fmt,
+                         const uint8_t *data, size_t len, int copies, int duplex,
+                         char *err, size_t errsz)
+{
+    if (err && errsz)
+        err[0] = '\0';
+
+    char uri[128];
+    snprintf(uri, sizeof uri, "ipp://%s:631%s", ip, path);
+
+    uint8_t hdr[2048];
+    size_t hlen = build_print_job(hdr, uri, fmt, copies, duplex);
+
+    uint8_t *body = malloc(hlen + len);
+    if (!body) {
+        if (err && errsz) snprintf(err, errsz, "内存不足");
+        return -1;
+    }
+    memcpy(body, hdr, hlen);
+    memcpy(body + hlen, data, len);
+
+    http_resp_t r;
+    memset(&r, 0, sizeof r);
+    if (http_post(ip, 631, path, body, hlen + len, NULL, 8000, &r) != 0) {
+        free(body);
+        if (err && errsz) snprintf(err, errsz, "无法连接 631");
+        return -1;
+    }
+
+    if (r.status == 401 && r.www_auth[0]) {
+        char auth[768];
+        if (build_digest_auth(r.www_auth, path, auth, sizeof auth) == 0) {
+            kp_buf_free(&r.body);
+            memset(&r, 0, sizeof r);
+            http_post(ip, 631, path, body, hlen + len, auth, 8000, &r);
+        }
+    }
+    free(body);
+
+    int rc = -1;
+    if (r.status == 200 && r.body.p && r.body.len >= 8) {
+        const uint8_t *p = (const uint8_t *)r.body.p;
+        uint16_t st = rd16(p + 2);
+        if (st == 0x0000)
+            rc = 0;
+        else if (err && errsz)
+            snprintf(err, errsz, "IPP 状态 0x%04x", st);
+    } else if (err && errsz) {
+        snprintf(err, errsz, "HTTP %d", r.status);
+    }
+    kp_buf_free(&r.body);
+    return rc;
 }

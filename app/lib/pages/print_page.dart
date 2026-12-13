@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -23,6 +25,7 @@ class PrintPage extends StatefulWidget {
 class _PrintPageState extends State<PrintPage> {
   PdfDocument? _doc;
   String? _path;
+  bool _isImage = false;
   int _pageCount = 0;
   final Set<int> _selected = {};
   PrintOptions _opts = const PrintOptions();
@@ -43,10 +46,27 @@ class _PrintPageState extends State<PrintPage> {
   Future<void> _pickFile() async {
     final res = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['pdf'],
+      allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'bmp'],
     );
     final path = res?.files.single.path;
     if (path == null) return;
+
+    final lower = path.toLowerCase();
+    if (!lower.endsWith('.pdf')) {
+      if (!mounted) return;
+      setState(() {
+        _doc?.dispose();
+        _doc = null;
+        _path = path;
+        _isImage = true;
+        _pageCount = 1;
+        _selected
+          ..clear()
+          ..add(1);
+        _error = null;
+      });
+      return;
+    }
 
     final doc = await PdfDocument.openFile(path);
     if (!mounted) {
@@ -57,6 +77,7 @@ class _PrintPageState extends State<PrintPage> {
       _doc?.dispose();
       _doc = doc;
       _path = path;
+      _isImage = false;
       _pageCount = doc.pages.length;
       _selected
         ..clear()
@@ -272,9 +293,17 @@ class _PrintPageState extends State<PrintPage> {
 
   Future<void> _submit() async {
     if (_path == null || _sending) return;
+
+    final core = MikuPrintCore.tryLoad();
+    if (core == null) {
+      setState(() => _error = '核心库未加载');
+      return;
+    }
+
     final pages = _selected.isEmpty
         ? List<int>.generate(_pageCount, (i) => i + 1)
         : (_selected.toList()..sort());
+    final plan = _opts.sides == SidesMode.manualDuplex ? planManualDuplex(pages) : null;
 
     setState(() {
       _sending = true;
@@ -284,25 +313,106 @@ class _PrintPageState extends State<PrintPage> {
     });
 
     try {
-      await _advance('编码页面', 0.3);
-      await _advance('连接 ${widget.printer.ip}', 0.55);
-      // TODO: 接核心发送（IPP Print-Job / 9100），按 plan 分两遍提交。
-      final plan = _opts.sides == SidesMode.manualDuplex
-          ? planManualDuplex(pages)
-          : null;
-      if (plan != null && plan.needsSecondPass) {
-        await _advance('正面 ${plan.frontPass.length} 页', 0.75);
+      final passes = <List<int>>[
+        if (plan != null && plan.needsSecondPass) plan.frontPass.whereType<int>().toList() else pages,
+        if (plan != null && plan.needsSecondPass) plan.backPass.whereType<int>().toList(),
+      ];
+
+      final total = passes.fold<int>(0, (a, b) => a + b.length) * _opts.copies;
+      var done = 0;
+
+      for (var pass = 0; pass < passes.length; pass++) {
+        if (pass > 0) {
+          setState(() => _stage = '请把纸叠原样放回，继续打背面');
+          await Future<void>.delayed(const Duration(seconds: 2));
+        }
+        for (final pageNo in passes[pass]) {
+          final page = await _renderPage(pageNo);
+          if (page == null) continue;
+          for (var c = 0; c < _opts.copies; c++) {
+            final err = core.printRgbaSync(
+              ip: widget.printer.ip,
+              protocol: widget.printer.preferredProtocol,
+              formats: _formatsMask(),
+              rgba: page.$1,
+              width: page.$2,
+              height: page.$3,
+              dpi: 200,
+              duplex: 0,
+            );
+            if (err != null) throw Exception(err);
+            done++;
+            if (mounted) setState(() => _progress = done / total);
+          }
+        }
       }
-      throw UnsupportedError('发送通道未接入');
+
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _progress = 1;
+        _stage = '完成';
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _sending = false;
         _progress = 0;
         _stage = '失败';
-        _error = e is UnsupportedError ? '发送通道未接入' : '$e';
+        _error = '$e'.replaceFirst('Exception: ', '');
       });
     }
+  }
+
+  /// 把一页渲染成 RGBA（200 dpi 等效）。
+  Future<(Uint8List, int, int)?> _renderPage(int pageNo) async {
+    const dpi = 200.0;
+
+    if (_isImage) {
+      final bytes = await File(_path!).readAsBytes();
+      final probe = await ui.instantiateImageCodec(bytes);
+      final src = (await probe.getNextFrame()).image;
+      final w = (8.27 * dpi).round();
+      final scale = w / src.width;
+      final h = (src.height * scale).round();
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: w, targetHeight: h);
+      final img = (await codec.getNextFrame()).image;
+      final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (data == null) return null;
+      return (data.buffer.asUint8List(), img.width, img.height);
+    }
+
+    final doc = _doc;
+    if (doc == null || pageNo < 1 || pageNo > doc.pages.length) return null;
+    final page = doc.pages[pageNo - 1];
+    final w = (page.width * dpi / 72).round();
+    final h = (page.height * dpi / 72).round();
+    final img = await page.render(
+      width: w.toDouble(),
+      height: h.toDouble(),
+      fullWidth: page.width,
+      fullHeight: page.height,
+    );
+    if (img == null) return null;
+    return (img.pixels, img.width, img.height);
+  }
+
+  int _formatsMask() {
+    const bits = {
+      'URF': 1 << 0,
+      'PWG': 1 << 1,
+      'PCLm': 1 << 2,
+      'PDF': 1 << 3,
+      'PCL6': 1 << 4,
+      'PCL5': 1 << 5,
+      'HBP': 1 << 6,
+      'PS': 1 << 7,
+    };
+    var mask = 0;
+    for (final f in widget.printer.formats) {
+      mask |= bits[f] ?? 0;
+    }
+    return mask;
   }
 
   Future<void> _advance(String stage, double to) async {
@@ -345,7 +455,7 @@ class _PrintPageState extends State<PrintPage> {
   }
 
   Widget _buildPreview() {
-    if (_path == null || _doc == null) {
+    if (_path == null || (!_isImage && _doc == null)) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -369,7 +479,9 @@ class _PrintPageState extends State<PrintPage> {
 
     return Stack(
       children: [
-        PdfViewer.file(_path!),
+        _isImage
+            ? Image.file(File(_path!), fit: BoxFit.contain)
+            : PdfViewer.file(_path!),
         if (_error != null)
           Positioned(
             left: 0,

@@ -82,18 +82,25 @@ typedef _RawDart = int Function(Pointer<Utf8>, Pointer<Utf8>, int,
 
 typedef RawProbeResult = ({int rc, String model, int formats, int state, String stateMessage});
 
+typedef _PrintNative = Int32 Function(Pointer<Utf8>, Uint8, Uint32, Pointer<Uint8>,
+    Int32, Int32, Int32, Int32, Int32, Pointer<Utf8>, Int32);
+typedef _PrintDart = int Function(Pointer<Utf8>, int, int, Pointer<Uint8>,
+    int, int, int, int, int, Pointer<Utf8>, int);
+
 class MikuPrintCore {
   final DynamicLibrary _lib;
   late final _ScanDart _scan;
   late final _ProbeDart _probe;
   late final _IppDart _probeIpp;
   late final _RawDart _probeRaw;
+  late final _PrintDart _print;
 
   MikuPrintCore._(this._lib) {
     _scan = _lib.lookupFunction<_ScanNative, _ScanDart>('kp_scan_lan');
     _probe = _lib.lookupFunction<_ProbeNative, _ProbeDart>('kp_probe_device');
     _probeIpp = _lib.lookupFunction<_IppNative, _IppDart>('kp_probe_ipp');
     _probeRaw = _lib.lookupFunction<_RawNative, _RawDart>('kp_probe_raw');
+    _print = _lib.lookupFunction<_PrintNative, _PrintDart>('kp_print_rgba');
   }
 
   /// 先按平台找随包 .so，再退回系统路径。
@@ -283,6 +290,40 @@ class MikuPrintCore {
       if (core == null) return (rc: -1, model: '', formats: 0, state: 0, stateMessage: '');
       return core.rawProbeSync(ip, mdnsPdl: mdnsPdl, timeoutMs: timeoutMs);
     });
+  }
+
+  /// 送一页 RGBA 位图。返回 null 表示成功，否则是错误文案。
+  String? printRgbaSync({
+    required String ip,
+    required int protocol,
+    required int formats,
+    required Uint8List rgba,
+    required int width,
+    required int height,
+    int dpi = 600,
+    int copies = 1,
+    int duplex = 0,
+  }) {
+    final ipn = ip.toNativeUtf8();
+    final buf = calloc<Uint8>(rgba.length);
+    final err = calloc<Uint8>(256);
+    try {
+      buf.asTypedList(rgba.length).setAll(0, rgba);
+      final rc = _print(ipn, protocol, formats, buf, width, height, dpi,
+          copies, duplex, err.cast<Utf8>(), 256);
+      if (rc == 0) return null;
+      final chars = <int>[];
+      for (var i = 0; i < 255; i++) {
+        final c = err[i];
+        if (c == 0) break;
+        chars.add(c);
+      }
+      return chars.isEmpty ? '发送失败' : String.fromCharCodes(chars);
+    } finally {
+      calloc.free(ipn);
+      calloc.free(buf);
+      calloc.free(err);
+    }
   }
 
   static String _str(Array<Uint8> a, int max) {
