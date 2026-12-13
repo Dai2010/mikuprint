@@ -9,6 +9,8 @@ core/                     C11 核心库（libkamiprint.so / .a）
   include/kamiprint.h     公开 API
   src/net.c               TCP、本机网段推导
   src/scan.c              阶段 1：/24 上 631 + 9100 并发扫描
+  src/scanner.c           阶段 1：扫描仪判定（只读 GET）
+  src/http.c              极简 HTTP GET，不发 POST
   src/mdns.c              阶段 1：mDNS 取名与 pdl=
   src/ipp.c               阶段 2：IPP Get-Printer-Attributes + Digest
   src/pjl.c               阶段 2：9100 PJL INFO ID
@@ -20,7 +22,7 @@ app/                      Flutter 界面（Android + Linux）
 
 ## 两阶段
 
-1. **扫描**（`kp_scan_lan`）：只连 631 与 9100，**9100 只握手不写字节**，不会把打印机唤醒打废纸。同一 IP 的多个端口合并进一条记录。
+1. **扫描**（`kp_scan_lan`）：只连 631 与 9100，**9100 只握手不写字节**，不会把打印机唤醒打废纸。同一 IP 的多个端口合并进一条记录。顺带用只读 GET 判定扫描仪（`/eSCL/ScannerStatus`、`/eSCL/ScannerCapabilities`、Brother 的 `/Scan/Status`），**绝不 POST `/eSCL/ScanJobs`**，扫描仪不会走纸。
 2. **探测**（`kp_probe_device`）：用户点选设备后才做，631 与 9100 双线程同时进行，取回型号、UUID、支持格式、单双面、彩色/黑白、缺纸等状态。协议优先级 631 优先，不可用自动落 9100。
 
 ## 构建
@@ -37,11 +39,14 @@ make                     # build/libkamiprint.so, build/kpcli
 - [x] 阶段 1 端口扫描（631/9100 聚合去重）
 - [x] 阶段 2 并发探测框架
 - [x] Flutter 首页与设备页（空态、列表、扫描、探测结果）
-- [ ] mDNS 解析（名字、pdl=）
+- [x] 扫描仪判定（eSCL / Brother 状态端点，全程只读）
+- [x] 扫描 2 分钟上限、转圈、超时失败态与重试
+- [ ] mDNS 解析（名字、pdl=、`_uscan._tcp` / `_scantype._tcp`）
 - [ ] IPP Get-Printer-Attributes + Digest 认证
 - [ ] 9100 PJL 探测与型号映射
 - [ ] 桌面 CUPS 过滤
 - [ ] URF / PWG / PCL6 编码与提交
+- [ ] 扫描取图（eSCL ScanJobs，需用户点「扫描」后才发）
 
 ## 许可
 

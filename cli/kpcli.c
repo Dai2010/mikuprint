@@ -15,10 +15,11 @@ static void progress(int done, int total, void *ud)
 
 static void dump_device(const kp_discovered_device_t *d)
 {
-    printf("%-16s  ports=%s%s%s  name=%s\n", d->ip,
+    printf("%-16s  ports=%s%s%s  scan=%s  name=%s\n", d->ip,
            (d->open_ports & KP_PORT_IPP_631) ? "631 " : "",
            (d->open_ports & KP_PORT_RAW_9100) ? "9100 " : "",
            d->is_cups ? "(CUPS) " : "",
+           d->scan_protocols ? "yes" : "no",
            d->name[0] ? d->name : "未命名设备");
 }
 

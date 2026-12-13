@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/printer_device.dart';
@@ -23,6 +25,10 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
   final List<PrinterProfile> _profiles = [];
   _Phase _phase = _Phase.idle;
   String? _error;
+  bool _failed = false;
+
+  /// 扫描上限：两分钟后判超时，避免无网段时一直转圈。
+  static const _scanBudget = Duration(minutes: 2);
 
   @override
   void initState() {
@@ -34,6 +40,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
   Future<void> _scan() async {
     setState(() {
       _error = null;
+      _failed = false;
       _phase = _Phase.scanning;
     });
 
@@ -41,19 +48,37 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     if (!guard.allowed) {
       setState(() {
         _phase = _Phase.idle;
+        _failed = true;
         _error = guard.message;
       });
       return;
     }
 
-    final core = _core;
     List<DiscoveredDevice> result;
-    if (core == null) {
-      // TODO: 去掉假数据兜底
-      await Future<void>.delayed(const Duration(milliseconds: 600));
-      result = MockBackend.devices();
-    } else {
-      result = await core.scanLan();
+    try {
+      if (_core == null) {
+        // TODO: 去掉假数据兜底
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        result = MockBackend.devices();
+      } else {
+        result = await KamiPrintCore.scanInBackground().timeout(_scanBudget);
+      }
+    } on TimeoutException {
+      if (!mounted) return;
+      setState(() {
+        _phase = _Phase.idle;
+        _failed = true;
+        _error = null;
+      });
+      return;
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _phase = _Phase.idle;
+        _failed = true;
+        _error = null;
+      });
+      return;
     }
 
     if (!mounted) return;
@@ -85,7 +110,12 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         color: dev.ip.endsWith('.110') ? ColorCapability.color : ColorCapability.mono,
       );
     } else {
-      profile = await core.probe(dev);
+      try {
+        profile = await KamiPrintCore.probeInBackground(dev)
+            .timeout(const Duration(seconds: 15));
+      } on TimeoutException {
+        profile = null;
+      }
     }
     if (!mounted) return;
     setState(() => _phase = _Phase.idle);
@@ -120,7 +150,9 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       appBar: AppBar(title: const Text('选择设备')),
       body: Stack(
         children: [
-          if (devices.isEmpty && _phase == _Phase.idle)
+          if (_failed)
+            _ScanFailedState(onRetry: _scan, message: _error)
+          else if (devices.isEmpty && _phase == _Phase.idle)
             _EmptyState(onAdd: _scan, error: _error)
           else
             ListView(
@@ -142,6 +174,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
                         ? d.portLabel
                         : '${d.ip} · ${profile.protocolLabel}',
                     warn: profile != null && profile.problemLabel.isNotEmpty,
+                    hasScanner: d.hasScanner || (profile?.hasScanner ?? false),
                     onTap: () => _probe(d),
                   );
                 }),
@@ -181,6 +214,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         rawName: p.rawName,
         uuid: p.uuid,
         openPorts: p.openPorts,
+        scanProtocols: p.scanProtocols,
       );
     }
     for (final d in _found) {
@@ -193,6 +227,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
               uuid: d.uuid.isNotEmpty ? d.uuid : old.uuid,
               openPorts: d.openPorts | old.openPorts,
               mdnsPdl: d.mdnsPdl.isNotEmpty ? d.mdnsPdl : old.mdnsPdl,
+              scanProtocols: d.scanProtocols | old.scanProtocols,
             );
     }
     return map.values.toList();
@@ -240,11 +275,61 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
+/// 扫描失败 / 超时：停止牌样式的大图标 + 一句结论 + 重试。
+class _ScanFailedState extends StatelessWidget {
+  final VoidCallback onRetry;
+  final String? message;
+
+  const _ScanFailedState({required this.onRetry, this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            width: 108,
+            height: 108,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: KamiColors.card,
+              border: Border.all(color: Colors.white70, width: 6),
+            ),
+            alignment: Alignment.center,
+            child: const Text(
+              '!',
+              style: TextStyle(fontSize: 58, fontWeight: FontWeight.w700, height: 1.1),
+            ),
+          ),
+          const SizedBox(height: 26),
+          Text(
+            message ?? '扫描超时请重试扫描',
+            style: const TextStyle(fontSize: 15, color: KamiColors.textSecondary),
+          ),
+          const SizedBox(height: 22),
+          OutlinedButton.icon(
+            onPressed: onRetry,
+            icon: const Icon(Icons.refresh, size: 18, color: KamiColors.primary),
+            label: const Text('重试扫描',
+                style: TextStyle(color: KamiColors.primary, fontSize: 15)),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: KamiColors.primary, width: 1.5),
+              padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _DeviceTile extends StatelessWidget {
   final String title;
   final String subtitle;
   final String detail;
   final bool warn;
+  final bool hasScanner;
   final VoidCallback onTap;
 
   const _DeviceTile({
@@ -252,6 +337,7 @@ class _DeviceTile extends StatelessWidget {
     required this.subtitle,
     required this.detail,
     this.warn = false,
+    this.hasScanner = false,
     required this.onTap,
   });
 
@@ -279,6 +365,26 @@ class _DeviceTile extends StatelessWidget {
                     detail,
                     style: const TextStyle(fontSize: 13, color: KamiColors.textSecondary),
                   ),
+                  if (hasScanner) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: KamiColors.primary),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.document_scanner_outlined,
+                              size: 13, color: KamiColors.primary),
+                          SizedBox(width: 4),
+                          Text('扫描',
+                              style: TextStyle(fontSize: 11, color: KamiColors.primary)),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

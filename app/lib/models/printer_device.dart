@@ -19,6 +19,7 @@ class DiscoveredDevice {
   final String mdnsPdl;
   final String mdnsTy;
   final bool isCups;
+  final int scanProtocols;
 
   const DiscoveredDevice({
     required this.ip,
@@ -28,7 +29,11 @@ class DiscoveredDevice {
     this.mdnsPdl = '',
     this.mdnsTy = '',
     this.isCups = false,
+    this.scanProtocols = 0,
   });
+
+  /// 有扫描单元才在列表里挂「扫描」标记。
+  bool get hasScanner => scanProtocols != 0;
 
   /// 扫不出名字就显示「未命名设备」。
   String get displayName => rawName.trim().isEmpty ? '未命名设备' : rawName.trim();
@@ -58,6 +63,7 @@ class PrinterProfile {
   final ColorCapability color;
   final String status;
   final bool acceptingJobs;
+  final int scanProtocols;
   bool online;
 
   PrinterProfile({
@@ -73,8 +79,11 @@ class PrinterProfile {
     required this.color,
     this.status = '',
     this.acceptingJobs = true,
+    this.scanProtocols = 0,
     this.online = true,
   });
+
+  bool get hasScanner => scanProtocols != 0;
 
   String get displayName => rawName.trim().isEmpty ? '未命名设备' : rawName.trim();
 

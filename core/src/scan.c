@@ -130,7 +130,12 @@ int kp_scan_lan(const char *subnet, int timeout_ms,
             continue;
         if (kept >= max)
             break;
-        out[kept++] = slots[i];
+        out[kept] = slots[i];
+        /* 只读 GET，不会让扫描仪走纸；没有扫描单元的机型这里秒回 0。 */
+        out[kept].scan_protocols = kp_scanner_probe(out[kept].ip, 1200);
+        kept++;
+        if (fn)
+            fn(kept, kept, ud);
     }
     if (fn)
         fn(kept, kept, ud);

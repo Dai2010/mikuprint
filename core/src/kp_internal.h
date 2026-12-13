@@ -50,4 +50,8 @@ int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
                      char *model, size_t model_sz,
                      uint32_t *formats);
 
+/* Minimal HTTP/1.1 GET. Never POST: the scan endpoints start a real scan. */
+int kp_http_get(const char *ip, int port, const char *path, int timeout_ms,
+                int *status_out, kp_buf_t *body);
+
 #endif

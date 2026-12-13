@@ -35,6 +35,15 @@ enum {
     KP_FMT_HBP  = 1 << 6
 };
 
+/* Scanner capability bits. Detection is read-only: only GET on the status
+ * endpoints, never POST to ScanJobs, so the carriage never moves. */
+enum {
+    KP_SCAN_NONE    = 0,
+    KP_SCAN_ESCL    = 1 << 0,  /* AirScan: GET /eSCL/ScannerStatus */
+    KP_SCAN_BROTHER = 1 << 1,  /* GET /Scan/Status */
+    KP_SCAN_WSD     = 1 << 2   /* _scantype._tcp, mDNS only for now */
+};
+
 typedef enum {
     KP_DUPLEX_UNKNOWN      = 0,
     KP_DUPLEX_SIMPLEX_ONLY = 1,
@@ -56,6 +65,7 @@ typedef struct {
     char    mdns_pdl[256];  /* pdl= from mDNS TXT */
     char    mdns_ty[128];   /* ty= from mDNS TXT */
     uint8_t is_cups;        /* 631 only and speaks CUPS -> hidden by default */
+    uint8_t scan_protocols; /* KP_SCAN_*, 0 when the device has no scanner */
 } kp_discovered_device_t;
 
 /* Stage 2 output. */
@@ -73,6 +83,7 @@ typedef struct {
     char        status[192];   /* printer-state-reasons, comma joined */
     uint8_t     accepting_jobs;
     uint8_t     color_declared; /* device claims colour support */
+    uint8_t     scan_protocols; /* KP_SCAN_*, 0 when no scanner */
 } kp_device_profile_t;
 
 typedef void (*kp_progress_fn)(int scanned, int total, void *ud);
@@ -88,6 +99,10 @@ int kp_scan_lan(const char *subnet, int timeout_ms,
 /* Stage 2: probe 631 and 9100 concurrently for one device. */
 int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
                     kp_device_profile_t *out);
+
+/* Scanner detection. Read-only GETs, safe to call during discovery.
+ * Returns a KP_SCAN_* mask, 0 when nothing answered. */
+uint8_t kp_scanner_probe(const char *ip, int timeout_ms);
 
 /* Human readable helpers. */
 const char *kp_format_name(uint32_t bit);

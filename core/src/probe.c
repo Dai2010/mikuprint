@@ -94,6 +94,8 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
     out->color = ctx.tmp.color;
     snprintf(out->status, sizeof out->status, "%s", ctx.tmp.status);
     out->accepting_jobs = ctx.tmp.accepting_jobs;
+    /* 阶段 1 已经读过扫描仪状态端点，这里直接用；0 表示没有扫描单元。 */
+    out->scan_protocols = dev->scan_protocols;
 
     /* 631 可用就用 631（有状态回执），否则落 9100。 */
     if (out->usable_protocols & KP_PORT_IPP_631)

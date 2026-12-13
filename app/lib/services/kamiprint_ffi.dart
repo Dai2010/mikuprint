@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
@@ -24,6 +25,8 @@ class _DiscoveredDevice extends Struct {
   external Array<Uint8> mdnsTy;
   @Uint8()
   external int isCups;
+  @Uint8()
+  external int scanProtocols;
 }
 
 class _DeviceProfile extends Struct {
@@ -53,6 +56,8 @@ class _DeviceProfile extends Struct {
   external int acceptingJobs;
   @Uint8()
   external int colorDeclared;
+  @Uint8()
+  external int scanProtocols;
 }
 
 typedef _ScanNative = Int32 Function(
@@ -87,7 +92,8 @@ class KamiPrintCore {
     return null;
   }
 
-  Future<List<DiscoveredDevice>> scanLan({String? subnet, int timeoutMs = 900}) async {
+  /// 同步扫描。FFI 会阻塞当前 isolate，界面层请用 [scanInBackground]。
+  List<DiscoveredDevice> scanLanSync({String? subnet, int timeoutMs = 900}) {
     const max = 128;
     final arr = calloc<_DiscoveredDevice>(max);
     final net = subnet == null ? nullptr : subnet.toNativeUtf8();
@@ -104,6 +110,7 @@ class KamiPrintCore {
           mdnsPdl: _str(d.mdnsPdl, 256),
           mdnsTy: _str(d.mdnsTy, 128),
           isCups: d.isCups != 0,
+          scanProtocols: d.scanProtocols,
         );
       });
     } finally {
@@ -112,7 +119,19 @@ class KamiPrintCore {
     }
   }
 
-  Future<PrinterProfile?> probe(DiscoveredDevice dev, {int timeoutMs = 4000}) async {
+  /// 放到独立 isolate 跑，界面不卡、超时才有意义。
+  static Future<List<DiscoveredDevice>> scanInBackground({
+    String? subnet,
+    int timeoutMs = 900,
+  }) {
+    return Isolate.run(() {
+      final core = KamiPrintCore.tryLoad();
+      if (core == null) return const <DiscoveredDevice>[];
+      return core.scanLanSync(subnet: subnet, timeoutMs: timeoutMs);
+    });
+  }
+
+  PrinterProfile? probeSync(DiscoveredDevice dev, {int timeoutMs = 4000}) {
     final d = calloc<_DiscoveredDevice>();
     final p = calloc<_DeviceProfile>();
     try {
@@ -121,6 +140,7 @@ class KamiPrintCore {
       _writeStr(d.ref.uuid, 64, dev.uuid);
       _writeStr(d.ref.mdnsPdl, 256, dev.mdnsPdl);
       d.ref.openPorts = dev.openPorts;
+      d.ref.scanProtocols = dev.scanProtocols;
 
       final rc = _probe(d, timeoutMs, p);
       if (rc != 0) return null;
@@ -139,11 +159,23 @@ class KamiPrintCore {
         color: ColorCapability.values[r.color.clamp(0, 2)],
         status: _str(r.status, 192),
         acceptingJobs: r.acceptingJobs != 0,
+        scanProtocols: r.scanProtocols,
       );
     } finally {
       calloc.free(d);
       calloc.free(p);
     }
+  }
+
+  static Future<PrinterProfile?> probeInBackground(
+    DiscoveredDevice dev, {
+    int timeoutMs = 4000,
+  }) {
+    return Isolate.run(() {
+      final core = KamiPrintCore.tryLoad();
+      if (core == null) return null;
+      return core.probeSync(dev, timeoutMs: timeoutMs);
+    });
   }
 
   static String _str(Array<Uint8> a, int max) {
@@ -179,8 +211,12 @@ class KamiPrintCore {
 class MockBackend {
   static List<DiscoveredDevice> devices() => const [
         DiscoveredDevice(
-            ip: '192.168.2.110', rawName: 'DCP-T426W', openPorts: 3, mdnsPdl: 'image/pwg-raster'),
-        DiscoveredDevice(ip: '192.168.1.137', rawName: '', openPorts: 3),
+            ip: '192.168.2.110',
+            rawName: 'DCP-T426W',
+            openPorts: 3,
+            mdnsPdl: 'image/pwg-raster',
+            scanProtocols: 1),
+        DiscoveredDevice(ip: '192.168.1.137', rawName: '', openPorts: 3, scanProtocols: 1),
         DiscoveredDevice(ip: '192.168.0.3', rawName: 'HP LaserJet Pro 400', openPorts: 2),
       ];
 }
