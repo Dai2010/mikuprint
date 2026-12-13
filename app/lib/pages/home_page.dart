@@ -161,10 +161,10 @@ class _PrinterCard extends StatelessWidget {
         width: 210,
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: selected ? KamiColors.cardSelected : KamiColors.card,
+          color: selected ? MikuColors.cardSelected : MikuColors.card,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: selected ? KamiColors.primary : KamiColors.divider,
+            color: selected ? MikuColors.primary : MikuColors.divider,
             width: selected ? 1.6 : 1,
           ),
         ),
@@ -175,11 +175,11 @@ class _PrinterCard extends StatelessWidget {
               children: [
                 Icon(Icons.print,
                     size: 30,
-                    color: selected ? KamiColors.primary : Colors.white54),
+                    color: selected ? MikuColors.primary : Colors.white54),
                 const Spacer(),
                 if (device.hasScanner)
                   const Icon(Icons.document_scanner_outlined,
-                      size: 16, color: KamiColors.textSecondary),
+                      size: 16, color: MikuColors.textSecondary),
               ],
             ),
             const Spacer(),
@@ -192,12 +192,12 @@ class _PrinterCard extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               device.ip,
-              style: const TextStyle(fontSize: 12, color: KamiColors.textSecondary),
+              style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
             ),
             if (device.problemLabel.isNotEmpty)
               Text(
                 device.problemLabel,
-                style: const TextStyle(fontSize: 11, color: KamiColors.warn),
+                style: const TextStyle(fontSize: 11, color: MikuColors.warn),
               ),
           ],
         ),
@@ -220,15 +220,15 @@ class _AddPrinterCard extends StatelessWidget {
         width: 150,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: KamiColors.divider),
+          border: Border.all(color: MikuColors.divider),
         ),
         child: const Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.add, size: 32, color: KamiColors.textSecondary),
+            Icon(Icons.add, size: 32, color: MikuColors.textSecondary),
             SizedBox(height: 8),
             Text('添加打印机',
-                style: TextStyle(fontSize: 13, color: KamiColors.textSecondary)),
+                style: TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
           ],
         ),
       ),
@@ -260,9 +260,9 @@ class _MainEntry extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 30),
         decoration: BoxDecoration(
-          color: KamiColors.card,
+          color: MikuColors.card,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: KamiColors.divider),
+          border: Border.all(color: MikuColors.divider),
         ),
         child: Column(
           children: [
@@ -273,7 +273,7 @@ class _MainEntry extends StatelessWidget {
                 errorBuilder: (_, __, ___) => Icon(
                   fallback,
                   size: 56,
-                  color: enabled ? KamiColors.primary : Colors.white24,
+                  color: enabled ? MikuColors.primary : Colors.white24,
                 ),
               ),
             ),

@@ -15,7 +15,7 @@ class KamiPrintApp extends StatelessWidget {
     return MaterialApp(
       title: 'mikuprint',
       debugShowCheckedModeBanner: false,
-      theme: buildKamiTheme(),
+      theme: buildMikuTheme(),
       home: const HomePage(),
     );
   }

@@ -71,7 +71,7 @@ class _PrintPageState extends State<PrintPage> {
     if (_pageCount == 0) return;
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: KamiColors.card,
+      backgroundColor: MikuColors.card,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
@@ -126,10 +126,10 @@ class _PrintPageState extends State<PrintPage> {
                           height: 40,
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
-                            color: on ? KamiColors.primary.withOpacity(0.18) : Colors.white10,
+                            color: on ? MikuColors.primary.withOpacity(0.18) : Colors.white10,
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
-                              color: on ? KamiColors.primary : Colors.transparent,
+                              color: on ? MikuColors.primary : Colors.transparent,
                             ),
                           ),
                           child: Text('$n', style: const TextStyle(fontSize: 14)),
@@ -154,7 +154,7 @@ class _PrintPageState extends State<PrintPage> {
 
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: KamiColors.card,
+      backgroundColor: MikuColors.card,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
@@ -243,7 +243,7 @@ class _PrintPageState extends State<PrintPage> {
                     const SizedBox(height: 10),
                     Text(
                       _manualHint(),
-                      style: const TextStyle(fontSize: 12, color: KamiColors.textSecondary),
+                      style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
                     ),
                   ],
                 ],
@@ -265,7 +265,7 @@ class _PrintPageState extends State<PrintPage> {
 
   Widget _label(String s) => Padding(
         padding: const EdgeInsets.only(bottom: 8),
-        child: Text(s, style: const TextStyle(fontSize: 13, color: KamiColors.textSecondary)),
+        child: Text(s, style: const TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
       );
 
   // ---------- 底部绿色长条 ----------
@@ -358,7 +358,7 @@ class _PrintPageState extends State<PrintPage> {
               icon: const Icon(Icons.upload_file, size: 18),
               label: const Text('选择 PDF'),
               style: OutlinedButton.styleFrom(
-                side: const BorderSide(color: KamiColors.primary, width: 1.5),
+                side: const BorderSide(color: MikuColors.primary, width: 1.5),
                 padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
               ),
             ),
@@ -381,7 +381,7 @@ class _PrintPageState extends State<PrintPage> {
               child: Text(
                 _error!,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: KamiColors.warn, fontSize: 13),
+                style: const TextStyle(color: MikuColors.warn, fontSize: 13),
               ),
             ),
           ),
@@ -394,7 +394,7 @@ class _PrintPageState extends State<PrintPage> {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      color: KamiColors.card,
+      color: MikuColors.card,
       child: Row(
         children: [
           Expanded(
@@ -405,7 +405,7 @@ class _PrintPageState extends State<PrintPage> {
                 const SizedBox(height: 3),
                 Text(
                   '${p.ip} · ${_opts.colorLabel} · ${_opts.sidesLabel} · ${_opts.copies} 份',
-                  style: const TextStyle(fontSize: 12, color: KamiColors.textSecondary),
+                  style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
                 ),
               ],
             ),
@@ -413,7 +413,7 @@ class _PrintPageState extends State<PrintPage> {
           if (_pageCount > 0)
             Text(
               '${_selected.length}/$_pageCount 页',
-              style: const TextStyle(fontSize: 12, color: KamiColors.textSecondary),
+              style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
             ),
         ],
       ),

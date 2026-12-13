@@ -201,7 +201,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
   Future<void> _showProfileSheet(PrinterProfile p) async {
     final use = await showModalBottomSheet<bool>(
       context: context,
-      backgroundColor: KamiColors.card,
+      backgroundColor: MikuColors.card,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
@@ -231,7 +231,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                     child: Text(
                       _error!,
-                      style: const TextStyle(color: KamiColors.warn, fontSize: 13),
+                      style: const TextStyle(color: MikuColors.warn, fontSize: 13),
                     ),
                   ),
                 ...devices.map((d) {
@@ -263,7 +263,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
               child: const Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  CircularProgressIndicator(color: KamiColors.primary),
+                  CircularProgressIndicator(color: MikuColors.primary),
                   SizedBox(height: 16),
                   Text('正在扫描局域网…'),
                 ],
@@ -335,21 +335,21 @@ class _EmptyState extends StatelessWidget {
           const Text('未配置打印机', style: TextStyle(fontSize: 17)),
           const SizedBox(height: 6),
           const Text('请先添加打印机',
-              style: TextStyle(fontSize: 13, color: KamiColors.textSecondary)),
+              style: TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
           const SizedBox(height: 24),
           Icon(Icons.print_outlined, size: 120, color: Colors.white.withOpacity(0.25)),
           const SizedBox(height: 24),
           FilledButton(
             onPressed: onAdd,
             style: FilledButton.styleFrom(
-              backgroundColor: KamiColors.primary,
+              backgroundColor: MikuColors.primary,
               padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
             ),
             child: const Text('添加设备'),
           ),
           if (error != null) ...[
             const SizedBox(height: 20),
-            Text(error!, style: const TextStyle(color: KamiColors.warn, fontSize: 13)),
+            Text(error!, style: const TextStyle(color: MikuColors.warn, fontSize: 13)),
           ],
         ],
       ),
@@ -376,12 +376,12 @@ class _StepPanel extends StatelessWidget {
         return const SizedBox(
           width: 18,
           height: 18,
-          child: CircularProgressIndicator(strokeWidth: 2, color: KamiColors.primary),
+          child: CircularProgressIndicator(strokeWidth: 2, color: MikuColors.primary),
         );
       case StepStatus.done:
-        return const Icon(Icons.check_circle, size: 20, color: Color(0xFF3DD68C));
+        return const Icon(Icons.check_circle, size: 20, color: MikuColors.ok);
       case StepStatus.failed:
-        return const Icon(Icons.cancel, size: 20, color: KamiColors.danger);
+        return const Icon(Icons.cancel, size: 20, color: MikuColors.danger);
     }
   }
 
@@ -392,9 +392,9 @@ class _StepPanel extends StatelessWidget {
       margin: const EdgeInsets.symmetric(horizontal: 24),
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
       decoration: BoxDecoration(
-        color: KamiColors.card,
+        color: MikuColors.card,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: KamiColors.divider),
+        border: Border.all(color: MikuColors.divider),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -404,7 +404,7 @@ class _StepPanel extends StatelessWidget {
             failed ? '配置失败' : '正在配置打印机',
             style: TextStyle(
               fontSize: 16,
-              color: failed ? KamiColors.danger : Colors.white,
+              color: failed ? MikuColors.danger : Colors.white,
             ),
           ),
           const SizedBox(height: 16),
@@ -424,7 +424,7 @@ class _StepPanel extends StatelessWidget {
                             style: TextStyle(
                               fontSize: 14,
                               color: s.status == StepStatus.pending
-                                  ? KamiColors.textSecondary
+                                  ? MikuColors.textSecondary
                                   : Colors.white,
                             ),
                           ),
@@ -432,7 +432,7 @@ class _StepPanel extends StatelessWidget {
                             Text(
                               s.note!,
                               style: const TextStyle(
-                                  fontSize: 11, color: KamiColors.textSecondary),
+                                  fontSize: 11, color: MikuColors.textSecondary),
                             ),
                         ],
                       ),
@@ -445,10 +445,10 @@ class _StepPanel extends StatelessWidget {
               width: double.infinity,
               child: OutlinedButton.icon(
                 onPressed: onRetry,
-                icon: const Icon(Icons.refresh, size: 18, color: KamiColors.primary),
-                label: const Text('重试', style: TextStyle(color: KamiColors.primary)),
+                icon: const Icon(Icons.refresh, size: 18, color: MikuColors.primary),
+                label: const Text('重试', style: TextStyle(color: MikuColors.primary)),
                 style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: KamiColors.primary, width: 1.5),
+                  side: const BorderSide(color: MikuColors.primary, width: 1.5),
                 ),
               ),
             ),
@@ -474,7 +474,7 @@ class _ScanFailedState extends StatelessWidget {
             height: 108,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: KamiColors.card,
+              color: MikuColors.card,
               border: Border.all(color: Colors.white70, width: 6),
             ),
             alignment: Alignment.center,
@@ -486,16 +486,16 @@ class _ScanFailedState extends StatelessWidget {
           const SizedBox(height: 26),
           Text(
             message ?? '扫描超时请重试扫描',
-            style: const TextStyle(fontSize: 15, color: KamiColors.textSecondary),
+            style: const TextStyle(fontSize: 15, color: MikuColors.textSecondary),
           ),
           const SizedBox(height: 22),
           OutlinedButton.icon(
             onPressed: onRetry,
-            icon: const Icon(Icons.refresh, size: 18, color: KamiColors.primary),
+            icon: const Icon(Icons.refresh, size: 18, color: MikuColors.primary),
             label: const Text('重试扫描',
-                style: TextStyle(color: KamiColors.primary, fontSize: 15)),
+                style: TextStyle(color: MikuColors.primary, fontSize: 15)),
             style: OutlinedButton.styleFrom(
-              side: const BorderSide(color: KamiColors.primary, width: 1.5),
+              side: const BorderSide(color: MikuColors.primary, width: 1.5),
               padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 13),
             ),
           ),
@@ -529,8 +529,8 @@ class _DeviceTile extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         decoration: BoxDecoration(
-          color: KamiColors.cardSelected.withOpacity(0.55),
-          border: const Border(bottom: BorderSide(color: KamiColors.divider)),
+          color: MikuColors.cardSelected.withOpacity(0.55),
+          border: const Border(bottom: BorderSide(color: MikuColors.divider)),
         ),
         child: Row(
           children: [
@@ -544,24 +544,24 @@ class _DeviceTile extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     detail,
-                    style: const TextStyle(fontSize: 13, color: KamiColors.textSecondary),
+                    style: const TextStyle(fontSize: 13, color: MikuColors.textSecondary),
                   ),
                   if (hasScanner) ...[
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        border: Border.all(color: KamiColors.primary),
+                        border: Border.all(color: MikuColors.primary),
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(Icons.document_scanner_outlined,
-                              size: 13, color: KamiColors.primary),
+                              size: 13, color: MikuColors.primary),
                           SizedBox(width: 4),
                           Text('扫描',
-                              style: TextStyle(fontSize: 11, color: KamiColors.primary)),
+                              style: TextStyle(fontSize: 11, color: MikuColors.primary)),
                         ],
                       ),
                     ),
@@ -569,9 +569,9 @@ class _DeviceTile extends StatelessWidget {
                 ],
               ),
             ),
-            if (warn) const Icon(Icons.warning_amber, size: 18, color: KamiColors.warn),
+            if (warn) const Icon(Icons.warning_amber, size: 18, color: MikuColors.warn),
             IconButton(
-              icon: const Icon(Icons.more_vert, color: KamiColors.textSecondary),
+              icon: const Icon(Icons.more_vert, color: MikuColors.textSecondary),
               onPressed: onTap,
             ),
           ],
@@ -597,7 +597,7 @@ class _ProfileSheet extends StatelessWidget {
           children: [
             Text(profile.displayName, style: const TextStyle(fontSize: 18)),
             const SizedBox(height: 4),
-            Text(profile.ip, style: const TextStyle(color: KamiColors.textSecondary)),
+            Text(profile.ip, style: const TextStyle(color: MikuColors.textSecondary)),
             const SizedBox(height: 18),
             _Row(label: '协议', value: profile.protocolLabel),
             _Row(label: '首选通道', value: profile.preferredLabel),
@@ -609,7 +609,7 @@ class _ProfileSheet extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               child: FilledButton(
-                style: FilledButton.styleFrom(backgroundColor: KamiColors.primary),
+                style: FilledButton.styleFrom(backgroundColor: MikuColors.primary),
                 onPressed: () => Navigator.of(context).pop(true),
                 child: const Text('使用此设备'),
               ),
@@ -636,7 +636,7 @@ class _Row extends StatelessWidget {
         children: [
           SizedBox(
             width: 84,
-            child: Text(label, style: const TextStyle(color: KamiColors.textSecondary, fontSize: 13)),
+            child: Text(label, style: const TextStyle(color: MikuColors.textSecondary, fontSize: 13)),
           ),
           Expanded(child: Text(value, style: const TextStyle(fontSize: 13))),
         ],
