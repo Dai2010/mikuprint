@@ -146,6 +146,42 @@ class PrinterProfile {
   }
 }
 
+/// 落盘用的 JSON 形状：只存「这台机器是什么」，不存瞬时状态。
+Map<String, Object?> profileToJson(PrinterProfile p) => {
+      'ip': p.ip,
+      'rawName': p.rawName,
+      'model': p.model,
+      'uuid': p.uuid,
+      'openPorts': p.openPorts,
+      'usableProtocols': p.usableProtocols,
+      'preferredProtocol': p.preferredProtocol,
+      'formats': p.formats,
+      'duplex': p.duplex.index,
+      'color': p.color.index,
+      'scanProtocols': p.scanProtocols,
+      'state': p.state,
+      'stateMessage': p.stateMessage,
+    };
+
+PrinterProfile profileFromJson(Map<String, Object?> j) {
+  int asInt(Object? v, [int d = 0]) => v is num ? v.toInt() : d;
+  return PrinterProfile(
+    ip: (j['ip'] as String?) ?? '',
+    rawName: (j['rawName'] as String?) ?? '',
+    model: (j['model'] as String?) ?? '',
+    uuid: (j['uuid'] as String?) ?? '',
+    openPorts: asInt(j['openPorts']),
+    usableProtocols: asInt(j['usableProtocols']),
+    preferredProtocol: asInt(j['preferredProtocol']),
+    formats: ((j['formats'] as List?) ?? const []).whereType<String>().toList(),
+    duplex: DuplexCapability.values[asInt(j['duplex']).clamp(0, 2)],
+    color: ColorCapability.values[asInt(j['color']).clamp(0, 2)],
+    scanProtocols: asInt(j['scanProtocols']),
+    state: asInt(j['state']),
+    stateMessage: (j['stateMessage'] as String?) ?? '',
+  );
+}
+
 /// 与 core 的 KP_FMT_* 位掩码一致。
 List<String> decodeFormats(int mask) {
   const names = ['URF', 'PWG', 'PCLm', 'PDF', 'PCL6', 'PCL5', 'HBP', 'PS'];

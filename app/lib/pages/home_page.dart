@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/printer_device.dart';
+import '../services/printer_store.dart';
 import '../theme/app_theme.dart';
 import 'device_select_page.dart';
 import 'print_page.dart';
@@ -20,6 +21,50 @@ class _HomePageState extends State<HomePage> {
 
   PrinterProfile? get _current => _devices.isEmpty ? null : _devices[_active];
 
+  @override
+  void initState() {
+    super.initState();
+    _restore();
+  }
+
+  Future<void> _restore() async {
+    final saved = await PrinterStore.load();
+    if (!mounted || saved.isEmpty) return;
+    setState(() {
+      _devices
+        ..clear()
+        ..addAll(saved);
+      _active = 0;
+    });
+  }
+
+  void _persist() => PrinterStore.save(List.of(_devices));
+
+  Future<void> _deleteDevice(int index) async {
+    final dev = _devices[index];
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MikuColors.card,
+        title: const Text('移除打印机'),
+        content: Text('不再保留 ${dev.displayName}（${dev.ip}）？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('移除', style: TextStyle(color: MikuColors.danger)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      _devices.removeAt(index);
+      if (_active >= _devices.length) _active = _devices.isEmpty ? 0 : _devices.length - 1;
+    });
+    _persist();
+  }
+
   Future<void> _openDeviceSheet() async {
     final picked = await Navigator.of(context).push<PrinterProfile>(
       MaterialPageRoute(builder: (_) => DeviceSelectPage(registered: _devices)),
@@ -35,6 +80,7 @@ class _HomePageState extends State<HomePage> {
         _active = _devices.length - 1;
       }
     });
+    _persist();
   }
 
   void _onPrint() {
@@ -149,7 +195,7 @@ class _HomePageState extends State<HomePage> {
           device: d,
           selected: i == _active,
           onTap: () => setState(() => _active = i),
-          onLongPress: () {},
+          onLongPress: () => _deleteDevice(i),
         );
       },
     );
