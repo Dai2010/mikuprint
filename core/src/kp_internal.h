@@ -53,8 +53,14 @@ int kp_ipp_state_only(const char *ip, int timeout_ms,
                       char *status, size_t status_sz,
                       uint8_t *accepting);
 
-/* Raw 9100 PJL probe. */
-int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
+/* 调试：把 RGBA 页编码成 URF 落盘（kpcli urfdump 用）。 */
+int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height, int dpi);
+
+/* 调试：把文件原样从 9100 发送，PJL 指定语言（PDF/PCL/...）。 */
+int kp_raw9100_send_file(const char *ip, const char *lang,
+                         const uint8_t *data, size_t len);
+
+/* Raw 9100 PJL probe. */int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
                      char *model, size_t model_sz,
                      uint32_t *formats,
                      int32_t *state, char *state_msg, size_t state_sz);

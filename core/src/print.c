@@ -40,7 +40,9 @@ static void rgba_to_1bpp(const uint8_t *rgba, int w, int h, uint8_t *bits)
             /* 亮度近似，够用且快 */
             int g = (row[x * 4] * 299 + row[x * 4 + 1] * 587 + row[x * 4 + 2] * 114) / 1000;
             int t = (bay[y & 7][x & 7] * 255) / 64;
-            if (g < t)
+            /* 用 <= 而不是 <：bay[0][0]=0 时阈值为 0，纯黑会被判成白点，
+             * 黑色块里就会出现均匀白麻点。 */
+            if (g <= t)
                 out[x >> 3] |= (uint8_t)(0x80 >> (x & 7));
         }
     }
@@ -145,6 +147,179 @@ static int raw_send(const char *ip, const char *lang,
     return rc;
 }
 
+/* ---------- URF (Apple Raster / AirPrint) ----------
+ * 文件头 12 字节：8 字节 "UNIRAST\0" + 大端页数。
+ * 页头 32 字节：bpp / colorspace / duplex / quality，随后 7 个大端 32 位
+ * 依次是 unknown0、unknown1、宽、高、dpi、unknown2、unknown3。
+ * 光栅体按行：一个「行重复」字节（0 表示 1 行，n 表示 n+1 行），
+ * 再是一串 PackBits 式指令：
+ *   0x00..0x7F  重复下一个像素 (code+1) 次
+ *   0x81..0xFF  原样拷贝 (-code)+1 个像素
+ *   0x80        本行剩余部分全部填白
+ * URF 只有 8/24/32 位，没有 1bpp，所以这里展开成 8 位灰度（0=黑，255=白）。 */
+
+static void put_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+/* 一行编码到 out，返回字节数。out 至少 2*w+4 字节。 */
+static size_t urf_row(const uint8_t *bits, int w, uint8_t *out)
+{
+    int bpl = (w + 7) / 8;
+    int all_white = 1;
+    for (int i = 0; i < bpl; i++) {
+        if (bits[i]) {
+            all_white = 0;
+            break;
+        }
+    }
+    if (all_white) {
+        out[0] = 0x80;
+        return 1;
+    }
+
+    size_t o = 0;
+    int x = 0;
+    while (x < w) {
+        int color = (bits[x >> 3] >> (7 - (x & 7))) & 1; /* 1 = 黑 */
+        int run = 0;
+        while (x + run < w) {
+            int c2 = (bits[(x + run) >> 3] >> (7 - ((x + run) & 7))) & 1;
+            if (c2 != color)
+                break;
+            run++;
+        }
+
+        /* 行尾整段白：用 0x80 收掉，比逐段写省字节 */
+        if (!color && x + run == w) {
+            out[o++] = 0x80;
+            break;
+        }
+
+        uint8_t px = color ? 0x00 : 0xFF;
+        while (run > 0) {
+            int chunk = run > 128 ? 128 : run;
+            out[o++] = (uint8_t)(chunk - 1);
+            out[o++] = px;
+            run -= chunk;
+            x += chunk;
+        }
+    }
+    return o;
+}
+
+static size_t urf_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *out)
+{
+    uint8_t fh[12];
+    memcpy(fh, "UNIRAST", 7);
+    fh[7] = 0;
+    put_be32(fh + 8, 1); /* 一页 */
+    kp_buf_add(out, fh, sizeof fh);
+
+    uint8_t ph[32];
+    memset(ph, 0, sizeof ph);
+    ph[0] = 8; /* bpp */
+    ph[1] = 0; /* grayscale 8-bit */
+    ph[2] = 0; /* duplex: none */
+    ph[3] = 3; /* quality */
+    put_be32(ph + 12, (uint32_t)w);
+    put_be32(ph + 16, (uint32_t)h);
+    put_be32(ph + 20, (uint32_t)dpi);
+    kp_buf_add(out, ph, sizeof ph);
+
+    int bpl = (w + 7) / 8;
+    size_t cap = (size_t)w * 2 + 4;
+    uint8_t *row = malloc(cap);
+    uint8_t *prev = malloc(cap);
+    if (!row || !prev) {
+        free(row);
+        free(prev);
+        return 0;
+    }
+
+    size_t prev_len = 0;
+    int repeat = 0;
+
+    for (int y = 0; y < h; y++) {
+        size_t len = urf_row(bits + (size_t)y * bpl, w, row);
+
+        if (prev_len && len == prev_len && memcmp(row, prev, len) == 0) {
+            if (repeat < 255) {
+                repeat++;
+                continue;
+            }
+            uint8_t rc = (uint8_t)repeat;
+            kp_buf_add(out, &rc, 1);
+            kp_buf_add(out, prev, prev_len);
+            memcpy(prev, row, len);
+            repeat = 0;
+            continue;
+        }
+
+        if (prev_len) {
+            uint8_t rc = (uint8_t)repeat;
+            kp_buf_add(out, &rc, 1);
+            kp_buf_add(out, prev, prev_len);
+        }
+        memcpy(prev, row, len);
+        prev_len = len;
+        repeat = 0;
+        (void)cap;
+    }
+
+    if (prev_len) {
+        uint8_t rc = (uint8_t)repeat;
+        kp_buf_add(out, &rc, 1);
+        kp_buf_add(out, prev, prev_len);
+    }
+
+    free(row);
+    free(prev);
+    return out->len;
+}
+
+/* 调试：把文件原样从 9100 送出去（PJL 指定语言）。 */
+int kp_raw9100_send_file(const char *ip, const char *lang,
+                         const uint8_t *data, size_t len)
+{
+    return raw_send(ip, lang, data, len, 8000);
+}
+
+/* 调试：把一页 RGBA 编码成 URF 写到文件，便于离线核对字节流。 */
+int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height, int dpi)
+{
+    if (!path || !rgba || width <= 0 || height <= 0)
+        return -1;
+
+    int bpl = (width + 7) / 8;
+    uint8_t *bits = calloc(1, (size_t)bpl * height);
+    if (!bits)
+        return -1;
+    rgba_to_1bpp(rgba, width, height, bits);
+
+    kp_buf_t out = {0};
+    size_t n = urf_encode(bits, width, height, dpi, &out);
+    free(bits);
+    if (!n) {
+        kp_buf_free(&out);
+        return -1;
+    }
+
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        kp_buf_free(&out);
+        return -1;
+    }
+    size_t w = fwrite(out.p, 1, out.len, f);
+    fclose(f);
+    kp_buf_free(&out);
+    return w == n ? 0 : -1;
+}
+
 /* ---------- 候选链 ---------- */
 
 enum { TP_IPP = 0, TP_RAW = 1 };
@@ -221,15 +396,21 @@ static int send_candidate(const char *ip, const cand_t *c, const uint8_t *bits,
     int rc = -1;
 
     if (c->transport == TP_IPP) {
-        if (c->fmt != KP_FMT_PWG) {
+        int built = 0;
+        if (c->fmt == KP_FMT_PWG)
+            built = pwg_encode(bits, w, h, dpi, &doc) > 0;
+        else if (c->fmt == KP_FMT_URF)
+            built = urf_encode(bits, w, h, dpi, &doc) > 0;
+
+        if (!built) {
             if (err && errsz)
                 snprintf(err, errsz, "%s 编码尚未实现", kp_format_name(c->fmt));
+            kp_buf_free(&doc);
             return -1;
         }
-        if (pwg_encode(bits, w, h, dpi, &doc) > 0)
-            rc = kp_ipp_send_document(ip, "/ipp/print", fmt_mime(c->fmt),
-                                      (const uint8_t *)doc.p, doc.len,
-                                      copies, duplex, ipp_status, err, errsz);
+        rc = kp_ipp_send_document(ip, "/ipp/print", fmt_mime(c->fmt),
+                                  (const uint8_t *)doc.p, doc.len,
+                                  copies, duplex, ipp_status, err, errsz);
     } else {
         if (c->fmt != KP_FMT_PCL5 && c->fmt != KP_FMT_PCL6) {
             if (err && errsz)
@@ -244,6 +425,35 @@ static int send_candidate(const char *ip, const cand_t *c, const uint8_t *bits,
 
     kp_buf_free(&doc);
     return rc;
+}
+
+int kp_print_document(const char *ip, const char *mime,
+                      const uint8_t *data, size_t len,
+                      int copies, int duplex, char *err, size_t errsz)
+{
+    if (err && errsz)
+        err[0] = '\0';
+    if (!ip || !data || !len) {
+        if (err && errsz)
+            snprintf(err, errsz, "没有可发送的内容");
+        return -1;
+    }
+    if (copies <= 0)
+        copies = 1;
+
+    int st = -1;
+    int rc = kp_ipp_send_document(ip, "/ipp/print",
+                                  mime && *mime ? mime : "application/pdf",
+                                  data, len, copies, duplex, &st, err, errsz);
+    if (rc == 0)
+        return 0;
+
+    /* 0x040A unsupported / 0x0411 document-format-error：设备不收这种格式。 */
+    if (err && errsz && (st == 0x040A || st == 0x0411))
+        snprintf(err, errsz, "设备不接受 %s", mime && *mime ? mime : "该格式");
+    else if (err && errsz && st == 0x0507)
+        snprintf(err, errsz, "设备忙");
+    return -1;
 }
 
 int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,

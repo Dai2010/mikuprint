@@ -166,6 +166,12 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
                   int copies, int duplex,
                   char *err, size_t errsz);
 
+/* Original file passthrough: PDF 之类设备自己会解析的文档，不做光栅化。
+ * mime 用设备 document-format-supported 里声明的那一项。 */
+int kp_print_document(const char *ip, const char *mime,
+                      const uint8_t *data, size_t len,
+                      int copies, int duplex, char *err, size_t errsz);
+
 /* Human readable helpers. */
 const char *kp_format_name(uint32_t bit);
 void kp_formats_to_string(uint32_t mask, char *buf, size_t n);

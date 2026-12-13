@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:typed_data';
 import 'dart:io';
@@ -318,7 +319,7 @@ class MikuPrintCore {
           if (c == 0) break;
           out.add(c);
         }
-        return String.fromCharCodes(out);
+        return utf8.decode(out, allowMalformed: true);
       }
       return (
         rc: rc,
@@ -539,21 +540,22 @@ class MikuPrintCore {
       if (c == 0) break;
       chars.add(c);
     }
-    return String.fromCharCodes(chars);
+    // C 侧是 UTF-8，按单字节转码会把中文变成乱码。
+    return utf8.decode(chars, allowMalformed: true);
   }
 
   static String _str(Array<Uint8> a, int max) {
-    final buf = StringBuffer();
+    final bytes = <int>[];
     for (var i = 0; i < max; i++) {
       final c = a[i];
       if (c == 0) break;
-      buf.writeCharCode(c);
+      bytes.add(c);
     }
-    return buf.toString();
+    return utf8.decode(bytes, allowMalformed: true);
   }
 
   static void _writeStr(Array<Uint8> a, int max, String s) {
-    final bytes = s.codeUnits;
+    final bytes = utf8.encode(s);
     for (var i = 0; i < max - 1 && i < bytes.length; i++) {
       a[i] = bytes[i] & 0xFF;
     }

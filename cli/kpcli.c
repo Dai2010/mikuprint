@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../core/include/mikuprint.h"
+#include "../core/src/kp_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,13 +146,164 @@ static int cmd_scan_run(int argc, char **argv)
     return pages > 0 ? 0 : 1;
 }
 
+/* 原样投递一个文件，用来验证设备到底收哪种 document-format。 */
+static int cmd_print(int argc, char **argv)
+{
+    if (argc < 4) {
+        fprintf(stderr, "用法: kpcli print <ip> <文件> [mime]\n");
+        return 1;
+    }
+    const char *mime = argc > 4 ? argv[4] : "application/pdf";
+
+    FILE *f = fopen(argv[3], "rb");
+    if (!f) {
+        fprintf(stderr, "打不开 %s\n", argv[3]);
+        return 1;
+    }
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *buf = malloc((size_t)len);
+    if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) {
+        fclose(f);
+        free(buf);
+        fprintf(stderr, "读文件失败\n");
+        return 1;
+    }
+    fclose(f);
+
+
+    char err[192] = "";
+    int rc = kp_print_document(argv[2], mime, buf, (size_t)len, 1, 0, err, sizeof err);
+    printf("rc=%d %s\n", rc, err);
+    free(buf);
+    return rc == 0 ? 0 : 1;
+}
+
+/* 生成一张 A4 测试页（白底 + 黑框 + 粗横条），
+ * 用来确认设备到底吃哪种光栅格式。 */
+static int cmd_testpage(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "用法: kpcli testpage <ip> [pwg|pcl] [dpi]\n");
+        return 1;
+    }
+    const char *ip = argv[2];
+    uint32_t fmt = KP_FMT_PWG;
+    if (argc > 3) {
+        if (strcmp(argv[3], "pcl") == 0)
+            fmt = KP_FMT_PCL5;
+        else if (strcmp(argv[3], "urf") == 0)
+            fmt = KP_FMT_URF;
+    }
+    int dpi = argc > 4 ? atoi(argv[4]) : 300;
+
+    int w = dpi * 2480 / 300;
+    int h = dpi * 3508 / 300;
+    size_t n = (size_t)w * h * 4;
+    unsigned char *rgba = malloc(n);
+    if (!rgba) {
+        fprintf(stderr, "内存不足\n");
+        return 1;
+    }
+    memset(rgba, 0xFF, n);
+
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int edge = x < 20 || y < 20 || x >= w - 20 || y >= h - 20;
+            int bar = (y % 400) < 40 && y > 200 && y < h - 200;
+            if (edge || bar) {
+                unsigned char *p = rgba + ((size_t)y * w + x) * 4;
+                p[0] = p[1] = p[2] = 0;
+            }
+        }
+    }
+
+    char err[192] = "";
+    int rc = kp_print_rgba(ip, KP_PORT_IPP_631, fmt, rgba, w, h, dpi, 1, 0,
+                           err, sizeof err);
+    printf("rc=%d %s\n", rc, err);
+    free(rgba);
+    return rc == 0 ? 0 : 1;
+}
+
+/* 把测试页写成 URF 文件，用来离线核对编码。 */
+static int cmd_urfdump(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "用法: kpcli urfdump <文件> [dpi]\n");
+        return 1;
+    }
+    int dpi = argc > 3 ? atoi(argv[3]) : 300;
+    int w = dpi * 2480 / 300;
+    int h = dpi * 3508 / 300;
+
+    size_t n = (size_t)w * h * 4;
+    unsigned char *rgba = malloc(n);
+    if (!rgba) {
+        fprintf(stderr, "内存不足\n");
+        return 1;
+    }
+    memset(rgba, 0xFF, n);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int edge = x < 20 || y < 20 || x >= w - 20 || y >= h - 20;
+            int bar = (y % 400) < 40 && y > 200 && y < h - 200;
+            if (edge || bar) {
+                unsigned char *p = rgba + ((size_t)y * w + x) * 4;
+                p[0] = p[1] = p[2] = 0;
+            }
+        }
+    }
+
+    /* 复用打印通道的编码，只把字节写进文件，用来离线核对。 */
+    int rc = kp_urf_dump(argv[2], rgba, w, h, dpi);
+    printf("rc=%d\n", rc);
+    free(rgba);
+    return rc == 0 ? 0 : 1;
+}
+
+/* 从 9100 原样投递，PJL 里声明语言，用来验证不走 IPP 的老路。 */
+static int cmd_print_raw(int argc, char **argv)
+{
+    if (argc < 5) {
+        fprintf(stderr, "用法: kpcli print-raw <ip> <文件> <PDF|PCL|POSTSCRIPT>\n");
+        return 1;
+    }
+    FILE *f = fopen(argv[3], "rb");
+    if (!f) {
+        fprintf(stderr, "打不开 %s\n", argv[3]);
+        return 1;
+    }
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *buf = malloc((size_t)len);
+    if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) {
+        fclose(f);
+        free(buf);
+        fprintf(stderr, "读文件失败\n");
+        return 1;
+    }
+    fclose(f);
+
+    int rc = kp_raw9100_send_file(argv[2], argv[4], buf, (size_t)len);
+    printf("rc=%d\n", rc);
+    free(buf);
+    return rc == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
         fprintf(stderr,
                 "用法: kpcli scan [a.b.c.0/24] | kpcli probe <ip>\n"
                 "      kpcli scan-cap <ip>\n"
-                "      kpcli scan-run <ip> [platen|adf|adf-duplex] [dpi] [outdir]\n");
+                "      kpcli scan-run <ip> [platen|adf|adf-duplex] [dpi] [outdir]\n"
+                "      kpcli print <ip> <文件> [mime]\n"
+                "      kpcli print-raw <ip> <文件> <PDF|PCL|POSTSCRIPT>\n"
+                "      kpcli testpage <ip> [pwg|pcl|urf] [dpi]\n"
+                "      kpcli urfdump <文件> [dpi]\n");
         return 1;
     }
     if (strcmp(argv[1], "scan") == 0)
@@ -162,6 +314,14 @@ int main(int argc, char **argv)
         return cmd_scan_cap(argc, argv);
     if (strcmp(argv[1], "scan-run") == 0)
         return cmd_scan_run(argc, argv);
+    if (strcmp(argv[1], "print") == 0)
+        return cmd_print(argc, argv);
+    if (strcmp(argv[1], "print-raw") == 0)
+        return cmd_print_raw(argc, argv);
+    if (strcmp(argv[1], "testpage") == 0)
+        return cmd_testpage(argc, argv);
+    if (strcmp(argv[1], "urfdump") == 0)
+        return cmd_urfdump(argc, argv);
     fprintf(stderr, "未知子命令: %s\n", argv[1]);
     return 1;
 }
