@@ -78,18 +78,20 @@ class _HomePageState extends State<HomePage> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 28),
-        children: [
-          const SizedBox(height: 14),
-          SizedBox(height: 136, child: _buildDeviceStrip()),
-          const SizedBox(height: 26),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _buildEntries(),
-          ),
-        ],
-      ),
+      body: _current == null
+          ? _Unconfigured(onAdd: _openDeviceSheet)
+          : ListView(
+              padding: const EdgeInsets.only(bottom: 28),
+              children: [
+                const SizedBox(height: 14),
+                SizedBox(height: 136, child: _buildDeviceStrip()),
+                const SizedBox(height: 26),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: _buildEntries(),
+                ),
+              ],
+            ),
     );
   }
 
@@ -333,4 +335,45 @@ Color stateColor(String state) {
   if (state == '休眠') return MikuColors.textSecondary;
   if (state == '未知') return MikuColors.textSecondary;
   return MikuColors.warn;
+}
+
+
+/// 没有任何已保存的打印机时显示这一页，不给打印/扫描入口。
+class _Unconfigured extends StatelessWidget {
+  final VoidCallback onAdd;
+
+  const _Unconfigured({required this.onAdd});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Image.asset(
+            'assets/icons/scanning_lan.png',
+            height: 170,
+            errorBuilder: (_, __, ___) =>
+                Icon(Icons.print_outlined, size: 120, color: Colors.white.withOpacity(0.25)),
+          ),
+          const SizedBox(height: 22),
+          const Text('未配置打印机', style: TextStyle(fontSize: 17)),
+          const SizedBox(height: 6),
+          const Text('请先添加打印机',
+              style: TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
+          const SizedBox(height: 22),
+          OutlinedButton.icon(
+            onPressed: onAdd,
+            icon: const Icon(Icons.add, size: 18, color: MikuColors.primary),
+            label: const Text('添加打印机',
+                style: TextStyle(color: MikuColors.primary, fontSize: 15)),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: MikuColors.primary, width: 1.5),
+              padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

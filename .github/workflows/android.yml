@@ -29,6 +29,15 @@ jobs:
         run: flutter create --platforms=android --org org.dai2010 --project-name mikuprint .
 
       # flutter create 默认 compileSdk 34，插件已要求 36。
+      # 启动图标：flutter create 生成的是默认 Flutter 标，用仓库里的换掉。
+      - name: Launcher icon
+        run: |
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp "app/android_icons/mipmap-$d/ic_launcher.png" \
+               "app/android/app/src/main/res/mipmap-$d/ic_launcher.png"
+          done
+          ls -l app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+
       - name: Bump compileSdk
         working-directory: app/android
         run: |
