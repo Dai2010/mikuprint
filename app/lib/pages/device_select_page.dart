@@ -185,6 +185,8 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       status: ipp?.status ?? '',
       acceptingJobs: ipp?.acceptingJobs ?? true,
       scanProtocols: dev.scanProtocols,
+      state: ipp?.state ?? 0,
+      stateMessage: ipp?.stateMessage ?? '',
     );
 
     setState(() => _phase = _Phase.idle);

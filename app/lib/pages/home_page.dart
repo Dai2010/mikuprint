@@ -194,11 +194,25 @@ class _PrinterCard extends StatelessWidget {
               device.ip,
               style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
             ),
-            if (device.problemLabel.isNotEmpty)
-              Text(
-                device.problemLabel,
-                style: const TextStyle(fontSize: 11, color: MikuColors.warn),
-              ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Icon(
+                  stateIcon(device.runState),
+                  size: 13,
+                  color: stateColor(device.runState),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    device.runState,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: stateColor(device.runState)),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),
@@ -290,4 +304,22 @@ class _MainEntry extends StatelessWidget {
       ),
     );
   }
+}
+
+
+IconData stateIcon(String state) {
+  if (state == '正在打印') return Icons.print;
+  if (state == '空闲') return Icons.check_circle_outline;
+  if (state == '休眠') return Icons.bedtime_outlined;
+  if (state == '脱机') return Icons.link_off;
+  if (state == '未知') return Icons.help_outline;
+  return Icons.error_outline;
+}
+
+Color stateColor(String state) {
+  if (state == '正在打印') return MikuColors.primary;
+  if (state == '空闲') return MikuColors.ok;
+  if (state == '休眠') return MikuColors.textSecondary;
+  if (state == '未知') return MikuColors.textSecondary;
+  return MikuColors.warn;
 }

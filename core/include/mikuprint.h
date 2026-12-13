@@ -85,6 +85,8 @@ typedef struct {
     uint8_t     accepting_jobs;
     uint8_t     color_declared; /* device claims colour support */
     uint8_t     scan_protocols; /* KP_SCAN_*, 0 when no scanner */
+    int32_t     state;          /* IPP printer-state: 3 idle, 4 printing, 5 stopped */
+    char        state_message[128];
 } kp_device_profile_t;
 
 typedef void (*kp_progress_fn)(int scanned, int total, void *ud);

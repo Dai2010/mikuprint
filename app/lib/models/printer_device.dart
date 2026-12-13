@@ -64,6 +64,8 @@ class PrinterProfile {
   final String status;
   final bool acceptingJobs;
   final int scanProtocols;
+  final int state;
+  final String stateMessage;
   bool online;
 
   PrinterProfile({
@@ -80,10 +82,25 @@ class PrinterProfile {
     this.status = '',
     this.acceptingJobs = true,
     this.scanProtocols = 0,
+    this.state = 0,
+    this.stateMessage = '',
     this.online = true,
   });
 
   bool get hasScanner => scanProtocols != 0;
+
+  /// IPP printer-state: 3 空闲 / 4 打印中 / 5 停止；休眠靠状态消息判断。
+  String get runState {
+    if (!online) return '脱机';
+    final m = stateMessage.toLowerCase();
+    if (m.contains('sleep') || stateMessage.contains('休眠') || stateMessage.contains('省电')) {
+      return '休眠';
+    }
+    if (state == 4) return '正在打印';
+    if (state == 5) return problemLabel.isEmpty ? '已停止' : problemLabel;
+    if (state == 3) return '空闲';
+    return '未知';
+  }
 
   String get displayName => rawName.trim().isEmpty ? '未命名设备' : rawName.trim();
 

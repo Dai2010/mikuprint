@@ -58,6 +58,10 @@ class _DeviceProfile extends Struct {
   external int colorDeclared;
   @Uint8()
   external int scanProtocols;
+  @Int32()
+  external int state;
+  @Array(128)
+  external Array<Uint8> stateMessage;
 }
 
 typedef _ScanNative = Int32 Function(
@@ -174,6 +178,8 @@ class MikuPrintCore {
         status: _str(r.status, 192),
         acceptingJobs: r.acceptingJobs != 0,
         scanProtocols: r.scanProtocols,
+        state: r.state,
+        stateMessage: _str(r.stateMessage, 128),
       );
     } finally {
       calloc.free(d);
@@ -213,6 +219,9 @@ class MikuPrintCore {
         color: ColorCapability.values[r.color.clamp(0, 2)],
         status: _str(r.status, 192),
         acceptingJobs: r.acceptingJobs != 0,
+        scanProtocols: r.scanProtocols,
+        state: r.state,
+        stateMessage: _str(r.stateMessage, 128),
       );
     } finally {
       calloc.free(p);

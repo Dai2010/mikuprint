@@ -32,7 +32,7 @@ class _PrintPageState extends State<PrintPage> {
   String _stage = '';
   String? _error;
 
-  static const _green = Color(0xFF2E7D32);
+  static const _barColor = Color(0xFF2F6BEA);
 
   @override
   void dispose() {
@@ -426,7 +426,7 @@ class _PrintPageState extends State<PrintPage> {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
         child: Material(
-          color: _green,
+          color: _barColor,
           borderRadius: BorderRadius.circular(12),
           child: InkWell(
             borderRadius: BorderRadius.circular(12),

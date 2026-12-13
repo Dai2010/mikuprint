@@ -67,6 +67,7 @@ static int cmd_probe(int argc, char **argv)
     printf("duplex    : %d\n", (int)p.duplex);
     printf("color     : %d\n", (int)p.color);
     printf("status    : %s\n", p.status);
+    printf("state     : %d %s\n", (int)p.state, p.state_message);
     return 0;
 }
 

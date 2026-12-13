@@ -354,6 +354,13 @@ int kp_ipp_get_attributes(const char *ip, int timeout_ms,
         } else if (!strcmp(cur, "printer-is-accepting-jobs") && tag == 0x22) {
             if (vl >= 1)
                 out->accepting_jobs = v[0] ? 1 : 0;
+        } else if (!strcmp(cur, "printer-state") && tag == 0x21) {
+            if (vl == 4)
+                out->state = (int32_t)(((uint32_t)v[0] << 24) | ((uint32_t)v[1] << 16) |
+                                       ((uint32_t)v[2] << 8) | v[3]);
+        } else if (!strcmp(cur, "printer-state-message") && tag == 0x41) {
+            snprintf(out->state_message, sizeof out->state_message, "%.*s", (int)vl,
+                     (const char *)v);
         }
 
         off += vl;
