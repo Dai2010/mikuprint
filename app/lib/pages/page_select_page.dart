@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../services/page_range.dart';
 import '../theme/app_theme.dart';
 
 /// 页面选择：独立一页，三列缩略图 + 全选 / 不全选。
@@ -34,12 +35,57 @@ class _PageSelectPageState extends State<PageSelectPage> {
 
   void _selectNone() => setState(_sel.clear);
 
+  Future<void> _askRange() async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MikuColors.card,
+        title: const Text('页码范围'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: '如 1-3,5',
+            helperText: '例：1-3,5 表示第 1 到 3 页和第 5 页',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('应用', style: TextStyle(color: MikuColors.primary)),
+          ),
+        ],
+      ),
+    );
+    final text = ctrl.text;
+    ctrl.dispose();
+    if (ok != true || !mounted) return;
+
+    final parsed = parsePageRange(text, widget.pageCount);
+    if (parsed.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('没有可用的页码'), duration: Duration(seconds: 2)),
+      );
+      return;
+    }
+    setState(() => _sel = parsed);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('页面选择'),
         actions: [
+          TextButton(
+            onPressed: _askRange,
+            child: const Text('范围', style: TextStyle(color: MikuColors.primary)),
+          ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(_sel),
             child: const Text('完成', style: TextStyle(color: MikuColors.primary)),
