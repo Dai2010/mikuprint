@@ -54,7 +54,8 @@ int kp_ipp_state_only(const char *ip, int timeout_ms,
                       uint8_t *accepting);
 
 /* 调试：把 RGBA 页编码成 URF 落盘（kpcli urfdump 用）。 */
-int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height, int dpi);
+int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height,
+                int dpi, int color);
 
 /* 调试：把文件原样从 9100 发送，PJL 指定语言（PDF/PCL/...）。 */
 int kp_raw9100_send_file(const char *ip, const char *lang,

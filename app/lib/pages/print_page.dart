@@ -328,9 +328,21 @@ class _PrintPageState extends State<PrintPage> {
           await Future<void>.delayed(const Duration(seconds: 2));
         }
         for (final pageNo in passes[pass]) {
+          if (mounted) {
+            setState(() {
+              _stage = '渲染第 $pageNo 页';
+              _progress = (done + 0.05) / total;
+            });
+          }
           final page = await _renderPage(pageNo);
           if (page == null) continue;
           for (var c = 0; c < _opts.copies; c++) {
+            if (mounted) {
+              setState(() {
+                _stage = '发送第 $pageNo 页';
+                _progress = (done + 0.6) / total;
+              });
+            }
             final err = core.printRgbaSync(
               ip: widget.printer.ip,
               protocol: widget.printer.preferredProtocol,
@@ -354,6 +366,7 @@ class _PrintPageState extends State<PrintPage> {
         _sending = false;
         _progress = 1;
         _stage = '完成';
+        _error = null;
       });
     } catch (e) {
       if (!mounted) return;

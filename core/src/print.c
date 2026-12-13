@@ -220,11 +220,28 @@ static size_t urf_row(const uint8_t *row, int w, int px, uint8_t *out)
     return o;
 }
 
-/* bpp 8 = 灰度（px 1，colorspace 0），bpp 24 = sRGB（px 3，colorspace 1）。 */
+/* HP 按 600 dpi 解释 URF；不到 600 就用像素复制放大上去。 */
+static int urf_scale(int dpi)
+{
+    if (dpi <= 0 || dpi >= 600)
+        return 1;
+    int s = 600 / dpi;
+    return s < 1 ? 1 : s;
+}
+
+/* bpp 8 = 灰度（px 1，colorspace 0），bpp 24 = sRGB（px 3，colorspace 1）。
+ * scale 把每像素放大 scale×scale：HP 只按 600 dpi 解释 URF，
+ * 送 300 dpi 的栅格会被当成 600 dpi 印在左上角（约半页大）。 */
 static size_t urf_encode(const uint8_t *plane, int w, int h, int dpi,
                          int px, uint8_t bpp, uint8_t colorspace,
-                         kp_buf_t *out)
+                         int scale, kp_buf_t *out)
 {
+    if (scale < 1)
+        scale = 1;
+
+    int ow = w * scale;
+    int oh = h * scale;
+
     uint8_t fh[12];
     memcpy(fh, "UNIRAST", 7);
     fh[7] = 0;
@@ -237,25 +254,44 @@ static size_t urf_encode(const uint8_t *plane, int w, int h, int dpi,
     ph[1] = colorspace;
     ph[2] = 0; /* duplex: none */
     ph[3] = 3; /* quality */
-    put_be32(ph + 12, (uint32_t)w);
-    put_be32(ph + 16, (uint32_t)h);
-    put_be32(ph + 20, (uint32_t)dpi);
+    put_be32(ph + 12, (uint32_t)ow);
+    put_be32(ph + 16, (uint32_t)oh);
+    put_be32(ph + 20, (uint32_t)(dpi * scale));
     kp_buf_add(out, ph, sizeof ph);
 
-    size_t cap = (size_t)w * (size_t)(px + 1) + 4;
+    size_t cap = (size_t)ow * (size_t)(px + 1) + 4;
     uint8_t *row = malloc(cap);
     uint8_t *prev = malloc(cap);
-    if (!row || !prev) {
+    uint8_t *wide = malloc((size_t)ow * (size_t)px);
+    if (!row || !prev || !wide) {
         free(row);
         free(prev);
+        free(wide);
         return 0;
     }
 
     size_t prev_len = 0;
     int repeat = 0;
+    int last_sy = -1;
+    size_t len = 0;
 
-    for (int y = 0; y < h; y++) {
-        size_t len = urf_row(plane + (size_t)y * w * px, w, px, row);
+    for (int vy = 0; vy < oh; vy++) {
+        int sy = vy / scale;
+        if (sy != last_sy) {
+            const uint8_t *src = plane + (size_t)sy * w * px;
+            if (scale == 1) {
+                memcpy(wide, src, (size_t)w * px);
+            } else {
+                for (int x = 0; x < w; x++) {
+                    for (int k = 0; k < scale; k++) {
+                        memcpy(wide + (size_t)(x * scale + k) * px,
+                               src + (size_t)x * px, (size_t)px);
+                    }
+                }
+            }
+            len = urf_row(wide, ow, px, row);
+            last_sy = sy;
+        }
 
         if (prev_len && len == prev_len && memcmp(row, prev, len) == 0) {
             if (repeat < 255) {
@@ -278,7 +314,6 @@ static size_t urf_encode(const uint8_t *plane, int w, int h, int dpi,
         memcpy(prev, row, len);
         prev_len = len;
         repeat = 0;
-        (void)cap;
     }
 
     if (prev_len) {
@@ -289,6 +324,7 @@ static size_t urf_encode(const uint8_t *plane, int w, int h, int dpi,
 
     free(row);
     free(prev);
+    free(wide);
     return out->len;
 }
 
@@ -299,20 +335,39 @@ int kp_raw9100_send_file(const char *ip, const char *lang,
     return raw_send(ip, lang, data, len, 8000);
 }
 
-/* 调试：把一页 RGBA 编码成 URF 写到文件，便于离线核对字节流。 */
-int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height, int dpi)
+/* 调试：把一页 RGBA 编码成 URF 写到文件，便于离线核对字节流。
+ * color=1 走 24 位 sRGB，和打印通道用的是同一条路。 */
+int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height,
+                int dpi, int color)
 {
     if (!path || !rgba || width <= 0 || height <= 0)
         return -1;
 
-    uint8_t *gray = malloc((size_t)width * height);
-    if (!gray)
-        return -1;
-    rgba_to_gray(rgba, width, height, gray);
-
     kp_buf_t out = {0};
-    size_t n = urf_encode(gray, width, height, dpi, 1, 8, 0, &out);
-    free(gray);
+    size_t n = 0;
+    int scale = urf_scale(dpi);
+
+    if (color) {
+        size_t npx = (size_t)width * height;
+        uint8_t *rgb = malloc(npx * 3);
+        if (!rgb)
+            return -1;
+        for (size_t i = 0; i < npx; i++) {
+            rgb[i * 3 + 0] = rgba[i * 4 + 0];
+            rgb[i * 3 + 1] = rgba[i * 4 + 1];
+            rgb[i * 3 + 2] = rgba[i * 4 + 2];
+        }
+        n = urf_encode(rgb, width, height, dpi, 3, 24, 1, scale, &out);
+        free(rgb);
+    } else {
+        uint8_t *gray = malloc((size_t)width * height);
+        if (!gray)
+            return -1;
+        rgba_to_gray(rgba, width, height, gray);
+        n = urf_encode(gray, width, height, dpi, 1, 8, 0, scale, &out);
+        free(gray);
+    }
+
     if (!n) {
         kp_buf_free(&out);
         return -1;
@@ -412,9 +467,9 @@ static int send_candidate(const char *ip, const cand_t *c,
             built = pwg_encode(bits, w, h, dpi, &doc) > 0;
         else if (c->fmt == KP_FMT_URF) {
             if (color && rgb)
-                built = urf_encode(rgb, w, h, dpi, 3, 24, 1, &doc) > 0;
+                built = urf_encode(rgb, w, h, dpi, 3, 24, 1, urf_scale(dpi), &doc) > 0;
             else
-                built = urf_encode(gray, w, h, dpi, 1, 8, 0, &doc) > 0;
+                built = urf_encode(gray, w, h, dpi, 1, 8, 0, urf_scale(dpi), &doc) > 0;
         }
 
         if (!built) {

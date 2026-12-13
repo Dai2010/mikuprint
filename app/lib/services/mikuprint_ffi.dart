@@ -378,13 +378,13 @@ class MikuPrintCore {
       final rc = _print(ipn, protocol, formats, buf, width, height, dpi,
           copies, duplex, color ? 1 : 0, err.cast<Utf8>(), 256);
       if (rc == 0) return null;
-      final chars = <int>[];
+      final bytes = <int>[];
       for (var i = 0; i < 255; i++) {
         final c = err[i];
         if (c == 0) break;
-        chars.add(c);
+        bytes.add(c);
       }
-      return chars.isEmpty ? '发送失败' : String.fromCharCodes(chars);
+      return bytes.isEmpty ? '发送失败' : utf8.decode(bytes, allowMalformed: true);
     } finally {
       calloc.free(ipn);
       calloc.free(buf);

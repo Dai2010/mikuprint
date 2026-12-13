@@ -246,10 +246,11 @@ static int cmd_testpage(int argc, char **argv)
 static int cmd_urfdump(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "用法: kpcli urfdump <文件> [dpi]\n");
+        fprintf(stderr, "用法: kpcli urfdump <文件> [color]\n");
         return 1;
     }
-    int dpi = argc > 3 ? atoi(argv[3]) : 300;
+    int color = argc > 3 && strcmp(argv[3], "color") == 0;
+    int dpi = argc > 4 ? atoi(argv[4]) : 300;
     int w = dpi * 2480 / 300;
     int h = dpi * 3508 / 300;
 
@@ -271,8 +272,19 @@ static int cmd_urfdump(int argc, char **argv)
         }
     }
 
+    if (color) {
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                unsigned char *p = rgba + ((size_t)y * w + x) * 4;
+                p[0] = (unsigned char)(x * 255 / w);
+                p[1] = (unsigned char)(y * 255 / h);
+                p[2] = 200;
+            }
+        }
+    }
+
     /* 复用打印通道的编码，只把字节写进文件，用来离线核对。 */
-    int rc = kp_urf_dump(argv[2], rgba, w, h, dpi);
+    int rc = kp_urf_dump(argv[2], rgba, w, h, dpi, color);
     printf("rc=%d\n", rc);
     free(rgba);
     return rc == 0 ? 0 : 1;
@@ -318,7 +330,7 @@ int main(int argc, char **argv)
                 "      kpcli print <ip> <文件> [mime]\n"
                 "      kpcli print-raw <ip> <文件> <PDF|PCL|POSTSCRIPT>\n"
                 "      kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi]\n"
-                "      kpcli urfdump <文件> [dpi]\n");
+                "      kpcli urfdump <文件> [color]\n");
         return 1;
     }
     if (strcmp(argv[1], "scan") == 0)
