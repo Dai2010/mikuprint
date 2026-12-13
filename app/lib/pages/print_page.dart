@@ -47,7 +47,7 @@ class _PrintPageState extends State<PrintPage> {
   Future<void> _pickFile() async {
     final res = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'bmp'],
+      allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'],
     );
     final path = res?.files.single.path;
     if (path == null) return;
@@ -467,12 +467,15 @@ class _PrintPageState extends State<PrintPage> {
             OutlinedButton.icon(
               onPressed: _pickFile,
               icon: const Icon(Icons.upload_file, size: 18),
-              label: const Text('选择 PDF'),
+              label: const Text('选择文件'),
               style: OutlinedButton.styleFrom(
                 side: const BorderSide(color: MikuColors.primary, width: 1.5),
                 padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
               ),
             ),
+            const SizedBox(height: 10),
+            const Text('PDF · JPG · PNG · WEBP · BMP',
+                style: TextStyle(fontSize: 12, color: MikuColors.textSecondary)),
           ],
         ),
       );
