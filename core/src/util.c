@@ -94,3 +94,46 @@ int kp_buf_addf(kp_buf_t *b, const char *fmt, ...)
         n = (int)sizeof tmp - 1;
     return kp_buf_add(b, tmp, (size_t)n);
 }
+
+/* HTTP/1.1 chunked: <hex>[;ext]\r\n<data>\r\n ... 0\r\n\r\n */
+int kp_dechunk(kp_buf_t *b)
+{
+    if (!b || !b->p || !b->len)
+        return -1;
+
+    kp_buf_t out = {0};
+    size_t i = 0;
+    while (i < b->len) {
+        size_t start = i;
+        while (i < b->len && b->p[i] != '\r')
+            i++;
+        if (i >= b->len)
+            break;
+
+        char sizebuf[24];
+        size_t sl = i - start;
+        if (sl >= sizeof sizebuf)
+            sl = sizeof sizebuf - 1;
+        memcpy(sizebuf, b->p + start, sl);
+        sizebuf[sl] = '\0';
+
+        unsigned long sz = strtoul(sizebuf, NULL, 16);
+        i += 2; /* CRLF */
+        if (sz == 0)
+            break;
+        if (i + sz > b->len)
+            sz = b->len - i;
+        kp_buf_add(&out, b->p + i, sz);
+        i += sz;
+        if (i + 1 < b->len && b->p[i] == '\r')
+            i += 2;
+    }
+
+    if (!out.p) {
+        kp_buf_free(&out);
+        return -1;
+    }
+    kp_buf_free(b);
+    *b = out;
+    return 0;
+}

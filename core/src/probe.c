@@ -89,7 +89,12 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
     else
         snprintf(out->uuid, sizeof out->uuid, "%s", dev->uuid);
 
-    out->supported_formats = ctx.tmp.supported_formats | ctx.raw_formats;
+    /* 9100 侧没有实测证据时只是兜底猜测，别污染 IPP 给出的准确格式。 */
+    int raw_evidence = (ctx.raw_model[0] != '\0') || (dev->mdns_pdl[0] != '\0');
+    if (ctx.tmp.supported_formats && !raw_evidence)
+        out->supported_formats = ctx.tmp.supported_formats;
+    else
+        out->supported_formats = ctx.tmp.supported_formats | ctx.raw_formats;
     out->duplex = ctx.tmp.duplex;
     out->color = ctx.tmp.color;
     snprintf(out->status, sizeof out->status, "%s", ctx.tmp.status);

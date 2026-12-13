@@ -25,6 +25,9 @@ int  kp_buf_add(kp_buf_t *b, const void *data, size_t n);
 int  kp_buf_adds(kp_buf_t *b, const char *s);
 int  kp_buf_addf(kp_buf_t *b, const char *fmt, ...);
 
+/* Decode a Transfer-Encoding: chunked body in place. Returns 0 on success. */
+int  kp_dechunk(kp_buf_t *b);
+
 /* TCP helpers. */
 int  kp_tcp_connect(const char *ip, int port, int timeout_ms);
 int  kp_tcp_send_all(int fd, const void *data, size_t n);
@@ -53,5 +56,10 @@ int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
 /* Minimal HTTP/1.1 GET. Never POST: the scan endpoints start a real scan. */
 int kp_http_get(const char *ip, int port, const char *path, int timeout_ms,
                 int *status_out, kp_buf_t *body);
+
+/* Same over TLS (443). Returns -1 when built without OpenSSL. */
+int kp_http_get_tls(const char *ip, int port, const char *path, int timeout_ms,
+                    int *status_out, kp_buf_t *body);
+int kp_tls_available(void);
 
 #endif

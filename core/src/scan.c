@@ -123,7 +123,10 @@ int kp_scan_lan(const char *subnet, int timeout_ms,
         scan_window(&targets[b], cnt, timeout_ms, slots);
     }
 
-    /* TODO: kp_mdns_collect(slots, KP_HOSTS, 1500); CUPS filter for 631-only. */
+    /* mDNS 只发查询包，不碰设备端口；先拿到名字与 _uscan / _scantype。 */
+    kp_mdns_collect(slots, KP_HOSTS, 1500);
+
+    /* TODO: CUPS filter for 631-only. */
     int kept = 0;
     for (int i = 0; i < KP_HOSTS; i++) {
         if (!slots[i].open_ports)
@@ -131,8 +134,8 @@ int kp_scan_lan(const char *subnet, int timeout_ms,
         if (kept >= max)
             break;
         out[kept] = slots[i];
-        /* 只读 GET，不会让扫描仪走纸；没有扫描单元的机型这里秒回 0。 */
-        out[kept].scan_protocols = kp_scanner_probe(out[kept].ip, 1200);
+        /* 只读 GET，不会让扫描仪走纸；443 优先，失败降级到 80。 */
+        out[kept].scan_protocols |= kp_scanner_probe(out[kept].ip, 900);
         kept++;
         if (fn)
             fn(kept, kept, ud);

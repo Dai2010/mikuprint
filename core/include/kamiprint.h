@@ -38,10 +38,11 @@ enum {
 /* Scanner capability bits. Detection is read-only: only GET on the status
  * endpoints, never POST to ScanJobs, so the carriage never moves. */
 enum {
-    KP_SCAN_NONE    = 0,
-    KP_SCAN_ESCL    = 1 << 0,  /* AirScan: GET /eSCL/ScannerStatus */
-    KP_SCAN_BROTHER = 1 << 1,  /* GET /Scan/Status */
-    KP_SCAN_WSD     = 1 << 2   /* _scantype._tcp, mDNS only for now */
+    KP_SCAN_NONE     = 0,
+    KP_SCAN_ESCL     = 1 << 0,  /* AirScan over http: /eSCL/ScannerStatus */
+    KP_SCAN_BROTHER  = 1 << 1,  /* GET /Scan/Status */
+    KP_SCAN_WSD      = 1 << 2,  /* _scantype._tcp, mDNS only */
+    KP_SCAN_ESCL_TLS = 1 << 3   /* eSCL reachable over https 443 */
 };
 
 typedef enum {

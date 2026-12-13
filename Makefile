@@ -2,6 +2,14 @@ CC      ?= cc
 CFLAGS  ?= -std=c11 -O2 -Wall -Wextra -pthread
 LDFLAGS ?= -pthread
 
+# 443 上的 eSCL 需要 TLS。缺 OpenSSL 时静默降级：只探 80。
+TLS_CFLAGS := $(shell pkg-config --cflags openssl 2>/dev/null)
+TLS_LIBS   := $(shell pkg-config --libs openssl 2>/dev/null)
+ifneq ($(strip $(TLS_LIBS)),)
+CFLAGS  += -DKP_HAVE_TLS $(TLS_CFLAGS)
+LDFLAGS += $(TLS_LIBS)
+endif
+
 SRC := $(wildcard core/src/*.c)
 OBJ := $(SRC:.c=.o)
 HDR := core/include/kamiprint.h core/src/kp_internal.h

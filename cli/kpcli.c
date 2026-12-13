@@ -59,7 +59,9 @@ static int cmd_probe(int argc, char **argv)
     printf("name      : %s\n", p.name[0] ? p.name : "未命名设备");
     printf("model     : %s\n", p.model);
     printf("uuid      : %s\n", p.uuid);
-    printf("usable    : %s\n", kp_protocol_name(p.usable_protocols));
+    printf("usable    : %s%s\n",
+           (p.usable_protocols & KP_PORT_IPP_631) ? "IPP(631) " : "",
+           (p.usable_protocols & KP_PORT_RAW_9100) ? "Raw(9100)" : "");
     printf("preferred : %s\n", kp_protocol_name(p.preferred_protocol));
     printf("formats   : %s\n", fmt);
     printf("duplex    : %d\n", (int)p.duplex);

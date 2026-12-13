@@ -41,12 +41,20 @@ make                     # build/libkamiprint.so, build/kpcli
 - [x] Flutter 首页与设备页（空态、列表、扫描、探测结果）
 - [x] 扫描仪判定（eSCL / Brother 状态端点，全程只读）
 - [x] 扫描 2 分钟上限、转圈、超时失败态与重试
-- [ ] mDNS 解析（名字、pdl=、`_uscan._tcp` / `_scantype._tcp`）
-- [ ] IPP Get-Printer-Attributes + Digest 认证
-- [ ] 9100 PJL 探测与型号映射
+- [x] mDNS 解析（PTR/SRV/TXT/A，`_ipp` 取名、`_uscan`/`_scantype` 判扫描）
+- [x] IPP Get-Printer-Attributes + Digest 认证（含 chunked 解块）
+- [x] 443 TLS 探测，缺 OpenSSL 时自动降级到 80
+- [x] 9100 PJL 探测与型号映射
 - [ ] 桌面 CUPS 过滤
 - [ ] URF / PWG / PCL6 编码与提交
 - [ ] 扫描取图（eSCL ScanJobs，需用户点「扫描」后才发）
+
+## 智能降级
+
+- 协议：631 可用就优先 631（有状态回执），否则落 9100。
+- 格式：IPP 给了实测清单就用它；只有 9100 时才按 `pdl=` / 型号推断，最后兜底 PCL6。
+- 扫描：443 eSCL → 80 eSCL → 80 Brother `/Scan/Status` → 443 Brother；全无则不计扫描。
+- 命名：mDNS 实例名 → IPP 型号 → 9100 PJL 型号 → 都拿不到就显示「未命名设备」。
 
 ## 许可
 
