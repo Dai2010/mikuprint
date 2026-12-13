@@ -38,6 +38,7 @@ jobs:
           ls -lh app/android/app/src/main/jniLibs/arm64-v8a/
 
       # Maven Central 对 CI 出口常常 429，换镜像再拉依赖。
+      # 只改 settings 层的仓库，项目级仓库会被 PREFER_SETTINGS 拒绝。
       - name: Gradle mirrors
         run: |
           mkdir -p "$HOME/.gradle/init.d"
@@ -52,20 +53,20 @@ jobs:
 
           settingsEvaluated { s ->
             s.pluginManagement.repositories {
-              MIRRORS.each { u -> maven { url u; allowInsecureProtocol = false } }
+              MIRRORS.each { u -> maven { url u } }
               gradlePluginPortal()
             }
-          }
-
-          allprojects {
-            buildscript {
-              repositories { MIRRORS.each { u -> maven { url u } } }
+            try {
+              s.dependencyResolutionManagement.repositories {
+                MIRRORS.each { u -> maven { url u } }
+                google()
+                mavenCentral()
+              }
+            } catch (Exception ignored) {
+              // 老版本 Gradle 没有 dependencyResolutionManagement
             }
-            repositories { MIRRORS.each { u -> maven { url u } } }
           }
           EOF
-          cat "$HOME/.gradle/init.d/mirrors.gradle" | head -3
-
       - name: Build APK
         working-directory: app
         env:
