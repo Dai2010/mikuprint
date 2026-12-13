@@ -75,7 +75,9 @@ static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
     put_le32(hdr + 32, 1);      /* quality */
     put_le32(hdr + 36, (uint32_t)bpl);
     put_le32(hdr + 40, 0);      /* compression: none */
-    put_le32(hdr + 44, 3);
+    /* 44 = MediaType。0 是 auto；CUPS/libcupsfilters 的 PWG 输出同样不填这个
+     * 数字（源码里还是 TODO），我们跟着留 0，不写拍脑袋的枚举值。 */
+    put_le32(hdr + 44, 0);
     put_le32(hdr + 48, (uint32_t)w);
     put_le32(hdr + 52, (uint32_t)h);
     put_le32(hdr + 56, (uint32_t)dpi);
@@ -337,6 +339,43 @@ int kp_raw9100_send_file(const char *ip, const char *lang,
 
 /* 调试：把一页 RGBA 编码成 URF 写到文件，便于离线核对字节流。
  * color=1 走 24 位 sRGB，和打印通道用的是同一条路。 */
+/* 调试：PWG 页落盘，核对 1796 字节头与 K 反相。 */
+int kp_pwg_dump(const char *path, const uint8_t *rgba, int width, int height, int dpi)
+{
+    if (!path || !rgba || width <= 0 || height <= 0)
+        return -1;
+
+    int bpl = (width + 7) / 8;
+    uint8_t *bits = calloc(1, (size_t)bpl * height);
+    uint8_t *gray = malloc((size_t)width * height);
+    if (!bits || !gray) {
+        free(bits);
+        free(gray);
+        return -1;
+    }
+    rgba_to_gray(rgba, width, height, gray);
+    gray_to_1bpp(gray, width, height, bits);
+    free(gray);
+
+    kp_buf_t out = {0};
+    size_t n = pwg_encode(bits, width, height, dpi, &out);
+    free(bits);
+    if (!n) {
+        kp_buf_free(&out);
+        return -1;
+    }
+
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        kp_buf_free(&out);
+        return -1;
+    }
+    size_t w = fwrite(out.p, 1, out.len, f);
+    fclose(f);
+    kp_buf_free(&out);
+    return w == n ? 0 : -1;
+}
+
 int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height,
                 int dpi, int color)
 {

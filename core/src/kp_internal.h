@@ -53,6 +53,9 @@ int kp_ipp_state_only(const char *ip, int timeout_ms,
                       char *status, size_t status_sz,
                       uint8_t *accepting);
 
+/* 调试：把 RGBA 页编码成 PWG 落盘（kpcli pwgdump 用）。 */
+int kp_pwg_dump(const char *path, const uint8_t *rgba, int width, int height, int dpi);
+
 /* 调试：把 RGBA 页编码成 URF 落盘（kpcli urfdump 用）。 */
 int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height,
                 int dpi, int color);

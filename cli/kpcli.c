@@ -290,6 +290,41 @@ static int cmd_urfdump(int argc, char **argv)
     return rc == 0 ? 0 : 1;
 }
 
+/* 把测试页写成 PWG 文件，核对 1796 字节头。 */
+static int cmd_pwgdump(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "用法: kpcli pwgdump <文件> [dpi]\n");
+        return 1;
+    }
+    int dpi = argc > 3 ? atoi(argv[3]) : 300;
+    int w = dpi * 2480 / 300;
+    int h = dpi * 3508 / 300;
+
+    size_t n = (size_t)w * h * 4;
+    unsigned char *rgba = malloc(n);
+    if (!rgba) {
+        fprintf(stderr, "内存不足\n");
+        return 1;
+    }
+    memset(rgba, 0xFF, n);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int edge = x < 20 || y < 20 || x >= w - 20 || y >= h - 20;
+            int bar = (y % 400) < 60 && y > 200 && y < h - 200;
+            if (edge || bar) {
+                unsigned char *p = rgba + ((size_t)y * w + x) * 4;
+                p[0] = p[1] = p[2] = 0;
+            }
+        }
+    }
+
+    int rc = kp_pwg_dump(argv[2], rgba, w, h, dpi);
+    printf("rc=%d\n", rc);
+    free(rgba);
+    return rc == 0 ? 0 : 1;
+}
+
 /* 从 9100 原样投递，PJL 里声明语言，用来验证不走 IPP 的老路。 */
 static int cmd_print_raw(int argc, char **argv)
 {
@@ -330,7 +365,8 @@ int main(int argc, char **argv)
                 "      kpcli print <ip> <文件> [mime]\n"
                 "      kpcli print-raw <ip> <文件> <PDF|PCL|POSTSCRIPT>\n"
                 "      kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi]\n"
-                "      kpcli urfdump <文件> [color]\n");
+                "      kpcli urfdump <文件> [color]\n"
+                "      kpcli pwgdump <文件> [dpi]\n");
         return 1;
     }
     if (strcmp(argv[1], "scan") == 0)
@@ -349,6 +385,8 @@ int main(int argc, char **argv)
         return cmd_testpage(argc, argv);
     if (strcmp(argv[1], "urfdump") == 0)
         return cmd_urfdump(argc, argv);
+    if (strcmp(argv[1], "pwgdump") == 0)
+        return cmd_pwgdump(argc, argv);
     fprintf(stderr, "未知子命令: %s\n", argv[1]);
     return 1;
 }
