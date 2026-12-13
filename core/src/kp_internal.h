@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "../include/kamiprint.h"
+#include "../include/mikuprint.h"
 
 #define KP_MAX_DEV 128
 #define KP_IO_TIMEOUT 3000

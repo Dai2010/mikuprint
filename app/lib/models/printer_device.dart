@@ -1,4 +1,4 @@
-/// 与 core/include/kamiprint.h 一一对应。
+/// 与 core/include/mikuprint.h 一一对应。
 
 enum DuplexCapability { unknown, simplexOnly, supported }
 

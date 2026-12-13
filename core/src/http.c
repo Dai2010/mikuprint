@@ -26,7 +26,7 @@ int kp_http_get(const char *ip, int port, const char *path, int timeout_ms,
     int n = snprintf(req, sizeof req,
                      "GET %s HTTP/1.1\r\n"
                      "Host: %s:%d\r\n"
-                     "User-Agent: kamiprint/0.1\r\n"
+                     "User-Agent: mikuprint/0.1\r\n"
                      "Accept: */*\r\n"
                      "Connection: close\r\n\r\n",
                      path, ip, port);

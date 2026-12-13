@@ -1,5 +1,5 @@
 /*
- * kamiprint - LAN printer discovery and printing
+ * mikuprint - LAN printer discovery and printing
  * Copyright (C) 2026 Dai2010
  *
  * This program is free software: you can redistribute it and/or modify
@@ -7,8 +7,8 @@
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
  */
-#ifndef KAMIPRINT_H
-#define KAMIPRINT_H
+#ifndef MIKUPRINT_H
+#define MIKUPRINT_H
 
 #include <stddef.h>
 #include <stdint.h>

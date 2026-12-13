@@ -1,12 +1,12 @@
-# kamiprint
+# mikuprint
 
 Android 与 Linux 上的局域网打印工具。不依赖 CUPS，自己找打印机、自己探能力、自己发作业。
 
 ## 结构
 
 ```
-core/                     C11 核心库（libkamiprint.so / .a）
-  include/kamiprint.h     公开 API
+core/                     C11 核心库（libmikuprint.so / .a）
+  include/mikuprint.h     公开 API
   src/net.c               TCP、本机网段推导
   src/scan.c              阶段 1：/24 上 631 + 9100 并发扫描
   src/scanner.c           阶段 1：扫描仪判定（只读 GET）
@@ -28,7 +28,7 @@ app/                      Flutter 界面（Android + Linux）
 ## 构建
 
 ```sh
-make                     # build/libkamiprint.so, build/kpcli
+make                     # build/libmikuprint.so, build/kpcli
 ./build/kpcli scan       # 扫当前 /24
 ./build/kpcli probe 192.168.2.110
 ```

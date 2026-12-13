@@ -13,7 +13,7 @@ class KamiPrintApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'kamiprint',
+      title: 'mikuprint',
       debugShowCheckedModeBanner: false,
       theme: buildKamiTheme(),
       home: const HomePage(),

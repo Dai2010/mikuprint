@@ -11,7 +11,7 @@
 
 static const char kPjl[] =
     "\x1b%-12345X@PJL INFO ID\r\n"
-    "@PJL ECHO kamiprint-probe\r\n"
+    "@PJL ECHO mikuprint-probe\r\n"
     "\x1b%-12345X";
 
 static void guess_formats(const char *model, const char *pdl,

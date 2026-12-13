@@ -49,7 +49,7 @@ static size_t build_get_attrs(uint8_t *buf, const char *uri)
     o += put_attr(buf + o, 0x47, "attributes-charset", "utf-8", 5);
     o += put_attr(buf + o, 0x48, "attributes-natural-language", "en", 2);
     o += put_attr(buf + o, 0x45, "printer-uri", uri, strlen(uri));
-    o += put_attr(buf + o, 0x42, "requesting-user-name", "kamiprint", 9);
+    o += put_attr(buf + o, 0x42, "requesting-user-name", "mikuprint", 9);
     buf[o++] = TAG_END;
     return o;
 }
@@ -208,12 +208,12 @@ static int build_digest_auth(const char *www_auth, const char *path,
 
     if (qop[0]) {
         char a3[512];
-        snprintf(a3, sizeof a3, "%s:%s:00000001:kamiprint1:auth:%s", ha1, nonce, ha2);
+        snprintf(a3, sizeof a3, "%s:%s:00000001:mikuprint1:auth:%s", ha1, nonce, ha2);
         kp_md5_hex(a3, resp);
         snprintf(out, n,
                  "Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", "
                  "uri=\"%s\", response=\"%s\", algorithm=MD5, qop=auth, "
-                 "nc=00000001, cnonce=\"kamiprint1\"%s%s%s",
+                 "nc=00000001, cnonce=\"mikuprint1\"%s%s%s",
                  user, realm, nonce, path, resp,
                  opaque[0] ? ", opaque=\"" : "", opaque[0] ? opaque : "",
                  opaque[0] ? "\"" : "");

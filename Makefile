@@ -12,17 +12,17 @@ endif
 
 SRC := $(wildcard core/src/*.c)
 OBJ := $(SRC:.c=.o)
-HDR := core/include/kamiprint.h core/src/kp_internal.h
+HDR := core/include/mikuprint.h core/src/kp_internal.h
 
-all: build/libkamiprint.a build/libkamiprint.so build/kpcli
+all: build/libmikuprint.a build/libmikuprint.so build/kpcli
 
 build:
 	mkdir -p build
 
-build/libkamiprint.a: $(OBJ) | build
+build/libmikuprint.a: $(OBJ) | build
 	ar rcs $@ $(OBJ)
 
-build/libkamiprint.so: $(SRC) $(HDR) | build
+build/libmikuprint.so: $(SRC) $(HDR) | build
 	$(CC) $(CFLAGS) -fPIC -shared -o $@ $(SRC)
 
 build/kpcli: cli/kpcli.c $(SRC) $(HDR) | build

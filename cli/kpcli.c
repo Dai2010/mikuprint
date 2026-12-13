@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "../core/include/kamiprint.h"
+#include "../core/include/mikuprint.h"
 
 #include <stdio.h>
 #include <stdlib.h>

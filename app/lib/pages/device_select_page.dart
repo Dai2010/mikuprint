@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../models/printer_device.dart';
 import '../models/probe_step.dart';
-import '../services/kamiprint_ffi.dart';
+import '../services/mikuprint_ffi.dart';
 import '../services/network_guard.dart';
 import '../theme/app_theme.dart';
 
@@ -21,7 +21,7 @@ class DeviceSelectPage extends StatefulWidget {
 enum _Phase { idle, scanning, probing, failed }
 
 class _DeviceSelectPageState extends State<DeviceSelectPage> {
-  final KamiPrintCore? _core = KamiPrintCore.tryLoad();
+  final MikuPrintCore? _core = MikuPrintCore.tryLoad();
   final List<DiscoveredDevice> _found = [];
   final List<PrinterProfile> _profiles = [];
   _Phase _phase = _Phase.idle;
@@ -63,7 +63,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         await Future<void>.delayed(const Duration(milliseconds: 600));
         result = MockBackend.devices();
       } else {
-        result = await KamiPrintCore.scanInBackground().timeout(_scanBudget);
+        result = await MikuPrintCore.scanInBackground().timeout(_scanBudget);
       }
     } on TimeoutException {
       if (!mounted) return;
@@ -128,8 +128,8 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     } else {
       try {
         final r = await Future.wait([
-          KamiPrintCore.ippInBackground(dev.ip),
-          KamiPrintCore.rawInBackground(dev.ip, mdnsPdl: dev.mdnsPdl),
+          MikuPrintCore.ippInBackground(dev.ip),
+          MikuPrintCore.rawInBackground(dev.ip, mdnsPdl: dev.mdnsPdl),
         ]).timeout(const Duration(seconds: 20));
         ipp = r[0] as PrinterProfile?;
         raw = r[1] as RawProbeResult;

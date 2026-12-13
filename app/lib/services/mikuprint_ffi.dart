@@ -6,7 +6,7 @@ import 'package:ffi/ffi.dart';
 
 import '../models/printer_device.dart';
 
-/// core/include/kamiprint.h 的 Dart 侧镜像。
+/// core/include/mikuprint.h 的 Dart 侧镜像。
 ///
 /// sizeOf 必须与 C 结构体一致，改 C 头就同步改这里。
 /// 当前按 64 位对齐估算，落 Android/Linux 前用 kp_sizeof_* 校验一次。
@@ -78,14 +78,14 @@ typedef _RawDart = int Function(
 
 typedef RawProbeResult = ({int rc, String model, int formats});
 
-class KamiPrintCore {
+class MikuPrintCore {
   final DynamicLibrary _lib;
   late final _ScanDart _scan;
   late final _ProbeDart _probe;
   late final _IppDart _probeIpp;
   late final _RawDart _probeRaw;
 
-  KamiPrintCore._(this._lib) {
+  MikuPrintCore._(this._lib) {
     _scan = _lib.lookupFunction<_ScanNative, _ScanDart>('kp_scan_lan');
     _probe = _lib.lookupFunction<_ProbeNative, _ProbeDart>('kp_probe_device');
     _probeIpp = _lib.lookupFunction<_IppNative, _IppDart>('kp_probe_ipp');
@@ -93,12 +93,12 @@ class KamiPrintCore {
   }
 
   /// 先按平台找随包 .so，再退回系统路径。
-  /// TODO: Android 打包时把 build/libkamiprint.so 放进 jniLibs，
-  ///       Linux 放 /usr/lib/kamiprint/ 或 app 目录旁。
-  static KamiPrintCore? tryLoad() {
-    for (final name in ['libkamiprint.so', 'kamiprint']) {
+  /// TODO: Android 打包时把 build/libmikuprint.so 放进 jniLibs，
+  ///       Linux 放 /usr/lib/mikuprint/ 或 app 目录旁。
+  static MikuPrintCore? tryLoad() {
+    for (final name in ['libmikuprint.so', 'mikuprint']) {
       try {
-        return KamiPrintCore._(DynamicLibrary.open(name));
+        return MikuPrintCore._(DynamicLibrary.open(name));
       } catch (_) {
         continue;
       }
@@ -139,7 +139,7 @@ class KamiPrintCore {
     int timeoutMs = 900,
   }) {
     return Isolate.run(() {
-      final core = KamiPrintCore.tryLoad();
+      final core = MikuPrintCore.tryLoad();
       if (core == null) return const <DiscoveredDevice>[];
       return core.scanLanSync(subnet: subnet, timeoutMs: timeoutMs);
     });
@@ -186,7 +186,7 @@ class KamiPrintCore {
     int timeoutMs = 4000,
   }) {
     return Isolate.run(() {
-      final core = KamiPrintCore.tryLoad();
+      final core = MikuPrintCore.tryLoad();
       if (core == null) return null;
       return core.probeSync(dev, timeoutMs: timeoutMs);
     });
@@ -245,7 +245,7 @@ class KamiPrintCore {
 
   static Future<PrinterProfile?> ippInBackground(String ip, {int timeoutMs = 4000}) {
     return Isolate.run(() {
-      final core = KamiPrintCore.tryLoad();
+      final core = MikuPrintCore.tryLoad();
       return core?.ippProbeSync(ip, timeoutMs: timeoutMs);
     });
   }
@@ -256,7 +256,7 @@ class KamiPrintCore {
     int timeoutMs = 2500,
   }) {
     return Isolate.run(() {
-      final core = KamiPrintCore.tryLoad();
+      final core = MikuPrintCore.tryLoad();
       if (core == null) return (rc: -1, model: '', formats: 0);
       return core.rawProbeSync(ip, mdnsPdl: mdnsPdl, timeoutMs: timeoutMs);
     });
