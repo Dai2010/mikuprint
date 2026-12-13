@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../models/print_options.dart';
+import '../services/mikuprint_ffi.dart';
 import '../models/printer_device.dart';
 import '../services/duplex_planner.dart';
 import '../theme/app_theme.dart';
@@ -388,8 +389,8 @@ class _PrintPageState extends State<PrintPage> {
     final w = (page.width * dpi / 72).round();
     final h = (page.height * dpi / 72).round();
     final img = await page.render(
-      width: w.toDouble(),
-      height: h.toDouble(),
+      width: w,
+      height: h,
       fullWidth: page.width,
       fullHeight: page.height,
     );
