@@ -493,7 +493,7 @@ class _PrintPageState extends State<PrintPage> {
         src,
         SheetLayout.fit(Size(img.width.toDouble(), img.height.toDouble()), cell),
         Paint()
-          ..filterQuality = FilterQuality.medium
+          ..filterQuality = FilterQuality.high
           ..isAntiAlias = true,
       );
       // 出墨路径的大图不进缓存，等整张画完再放，避免整份文档堆在内存里。
@@ -610,15 +610,18 @@ class _PrintPageState extends State<PrintPage> {
       );
     }
 
+    // 预览按屏幕实际像素渲染，别拿固定的 900 px 去拉伸。
+    final mq = MediaQuery.of(context);
+    final pw = (mq.size.width * mq.devicePixelRatio).clamp(720, 1600).round();
+    final ph = (pw * _opts.paper.height300 / _opts.paper.width300).round();
+
     final key =
-        '${_path}|${_pagesToPrint.join(',')}|${_opts.pagesPerSheet}|${_opts.paper.index}|$_pageCount';
+        '${_path}|${_pagesToPrint.join(',')}|${_opts.pagesPerSheet}|${_opts.paper.index}|$_pageCount|$pw';
     if (_previewKey != key) {
       final stale = _previewFuture;
       if (stale != null) stale.then((i) => i?.dispose());
       _previewKey = key;
       final first = _sheetsOf(_pagesToPrint).first;
-      const pw = 900;
-      final ph = (pw * _opts.paper.height300 / _opts.paper.width300).round();
       _previewFuture = _composeSheet(first, pw, ph);
     }
 
@@ -636,7 +639,15 @@ class _PrintPageState extends State<PrintPage> {
                   child: CircularProgressIndicator(strokeWidth: 2.5),
                 );
               }
-              return RawImage(image: img, fit: BoxFit.contain);
+              return InteractiveViewer(
+                minScale: 1,
+                maxScale: 5,
+                child: RawImage(
+                  image: img,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.high,
+                ),
+              );
             },
           ),
         ),
