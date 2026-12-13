@@ -59,6 +59,20 @@ jobs:
             'https://repo.huaweicloud.com/repository/maven/',
           ]
 
+          // 插件子模块各自写死了 compileSdk 34，统一抬到 36。
+          allprojects { p ->
+            ['com.android.application', 'com.android.library'].each { id ->
+              p.plugins.withId(id) {
+                try { p.extensions.getByName('android').compileSdkVersion(36) } catch (Exception ignored) {}
+              }
+            }
+            p.afterEvaluate {
+              try {
+                if (p.hasProperty('android')) { p.android.compileSdkVersion(36) }
+              } catch (Exception ignored) {}
+            }
+          }
+
           settingsEvaluated { s ->
             s.pluginManagement.repositories {
               MIRRORS.each { u -> maven { url u } }
