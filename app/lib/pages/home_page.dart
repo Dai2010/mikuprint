@@ -86,32 +86,42 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(height: 26),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: _MainEntry(
-                    asset: 'assets/icons/print_hero.png',
-                    fallback: Icons.print,
-                    label: '打印',
-                    enabled: _current != null,
-                    onTap: _onPrint,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: _MainEntry(
-                    asset: 'assets/icons/scan_hero.png',
-                    fallback: Icons.document_scanner_outlined,
-                    label: '扫描',
-                    enabled: _current?.hasScanner ?? false,
-                    onTap: _onScan,
-                  ),
-                ),
-              ],
-            ),
+            child: _buildEntries(),
           ),
         ],
       ),
+    );
+  }
+
+  /// 选中的设备没有扫描单元时，扫描入口整个不显示。
+  Widget _buildEntries() {
+    final dev = _current;
+    final showScan = dev == null || dev.hasScanner;
+
+    final printEntry = _MainEntry(
+      asset: 'assets/icons/print_hero.png',
+      fallback: Icons.print,
+      label: '打印',
+      enabled: dev != null,
+      onTap: _onPrint,
+    );
+
+    if (!showScan) return printEntry;
+
+    return Row(
+      children: [
+        Expanded(child: printEntry),
+        const SizedBox(width: 14),
+        Expanded(
+          child: _MainEntry(
+            asset: 'assets/icons/scan_hero.png',
+            fallback: Icons.document_scanner_outlined,
+            label: '扫描',
+            enabled: true,
+            onTap: _onScan,
+          ),
+        ),
+      ],
     );
   }
 

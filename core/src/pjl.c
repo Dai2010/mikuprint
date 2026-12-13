@@ -14,34 +14,70 @@ static const char kPjl[] =
     "@PJL INFO STATUS\r\n"
     "\x1b%-12345X";
 
-static void guess_formats(const char *model, const char *pdl,
-                          uint32_t *formats)
+/* IEEE 1284 device ID 里的 CMD: 字段才是真正的能力声明，与厂商/型号无关：
+ *   MFG:HP;MDL:...;CMD:PCL,PCLXL,URF;CLS:PRINTER;
+ * 这里只认设备自己说的，不按型号猜。 */
+static uint32_t parse_cmd_field(const char *resp)
 {
-    uint32_t f = *formats;
+    uint32_t f = KP_FMT_NONE;
+    const char *p = resp;
 
-    if (pdl && *pdl) {
-        if (strcasestr(pdl, "pwg-raster"))
-            f |= KP_FMT_PWG;
-        if (strcasestr(pdl, "pcl"))
-            f |= KP_FMT_PCL6;
-        if (strcasestr(pdl, "urf"))
-            f |= KP_FMT_URF;
+    while ((p = strcasestr(p, "CMD:")) != NULL) {
+        p += 4;
+        const char *end = p;
+        while (*end && *end != ';' && *end != '\r' && *end != '\n')
+            end++;
+
+        char buf[256];
+        size_t n = (size_t)(end - p);
+        if (n >= sizeof buf)
+            n = sizeof buf - 1;
+        memcpy(buf, p, n);
+        buf[n] = '\0';
+
+        char *save = NULL;
+        for (char *t = strtok_r(buf, ",", &save); t; t = strtok_r(NULL, ",", &save)) {
+            while (*t == ' ')
+                t++;
+            if (!strcasecmp(t, "PCLXL") || !strcasecmp(t, "PCL-XL"))
+                f |= KP_FMT_PCL6;
+            else if (!strcasecmp(t, "PCL") || !strcasecmp(t, "PCL3") ||
+                     !strcasecmp(t, "PCL5") || !strcasecmp(t, "PCL5C") ||
+                     !strcasecmp(t, "PCL5E"))
+                f |= KP_FMT_PCL5;
+            else if (!strcasecmp(t, "POSTSCRIPT") || !strcasecmp(t, "PS"))
+                f |= KP_FMT_PS;
+            else if (!strcasecmp(t, "PDF"))
+                f |= KP_FMT_PDF;
+            else if (!strcasecmp(t, "URF"))
+                f |= KP_FMT_URF;
+            else if (!strcasecmp(t, "PWG"))
+                f |= KP_FMT_PWG;
+            else if (!strcasecmp(t, "HBP"))
+                f |= KP_FMT_HBP;
+        }
+        p = end;
     }
+    return f;
+}
 
-    if (model && *model) {
-        if (strcasestr(model, "LaserJet"))
-            f |= KP_FMT_PCL6;
-        else if (strcasestr(model, "Brother"))
-            f |= KP_FMT_PWG | KP_FMT_HBP;
-        else if (strcasestr(model, "Smart Tank") || strcasestr(model, "OfficeJet") ||
-                 strcasestr(model, "DeskJet"))
-            f |= KP_FMT_URF;
-    }
-
-    /* 一点证据都没有时按最常见的 PCL6 兜底。 */
-    if (!f)
-        f = KP_FMT_PCL6;
-    *formats = f;
+/* mDNS 的 pdl= 是 mime 列表，同样是设备自述。 */
+static uint32_t parse_pdl(const char *pdl)
+{
+    uint32_t f = KP_FMT_NONE;
+    if (!pdl || !*pdl)
+        return f;
+    if (strcasestr(pdl, "pwg-raster"))
+        f |= KP_FMT_PWG;
+    if (strcasestr(pdl, "urf"))
+        f |= KP_FMT_URF;
+    if (strcasestr(pdl, "pdf"))
+        f |= KP_FMT_PDF;
+    if (strcasestr(pdl, "pcl"))
+        f |= KP_FMT_PCL6;
+    if (strcasestr(pdl, "postscript"))
+        f |= KP_FMT_PS;
+    return f;
 }
 
 /* 从 "@PJL INFO ID" 行里抠出引号中的型号字符串。 */
@@ -117,7 +153,7 @@ static void parse_status(const char *resp, int32_t *state, char *msg, size_t msg
         *state = 3;
     else if (strcasestr(disp, "Error") || strcasestr(disp, "Paper") ||
              strcasestr(disp, "Jam") || strcasestr(disp, "Door") ||
-             strcasestr(disp, "Offline") )
+             strcasestr(disp, "Offline"))
         *state = 5;
 }
 
@@ -153,14 +189,20 @@ int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
 
     if (model && model_sz && resp.p)
         extract_model(resp.p, model, model_sz);
-
     if (resp.p)
         parse_status(resp.p, state, state_msg, state_sz);
 
-    /* 连得上就算 9100 可用：有的机型不回 PJL，但 raw 照样能收作业。 */
-    if (formats)
-        guess_formats(model, mdns_pdl, formats);
+    /* 只采信设备自述（CMD: / pdl=）；都没有就留空，
+     * 打印时按通用能力链尝试并记忆，不按型号猜。 */
+    if (formats) {
+        uint32_t f = KP_FMT_NONE;
+        if (resp.p)
+            f |= parse_cmd_field(resp.p);
+        f |= parse_pdl(mdns_pdl);
+        *formats = f;
+    }
 
     kp_buf_free(&resp);
+    /* 连得上就算 9100 可用：有的机型不回 PJL，但 raw 照样能收作业。 */
     return 0;
 }

@@ -32,7 +32,8 @@ enum {
     KP_FMT_PDF  = 1 << 3,
     KP_FMT_PCL6 = 1 << 4,
     KP_FMT_PCL5 = 1 << 5,
-    KP_FMT_HBP  = 1 << 6
+    KP_FMT_HBP  = 1 << 6,
+    KP_FMT_PS   = 1 << 7
 };
 
 /* Scanner capability bits. Detection is read-only: only GET on the status

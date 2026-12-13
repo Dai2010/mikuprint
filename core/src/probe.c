@@ -147,6 +147,7 @@ const char *kp_format_name(uint32_t bit)
     case KP_FMT_PCL6: return "PCL6";
     case KP_FMT_PCL5: return "PCL5";
     case KP_FMT_HBP:  return "HBP";
+    case KP_FMT_PS:   return "PS";
     default:          return NULL;
     }
 }

@@ -141,7 +141,7 @@ class PrinterProfile {
 
 /// 与 core 的 KP_FMT_* 位掩码一致。
 List<String> decodeFormats(int mask) {
-  const names = ['URF', 'PWG', 'PCLm', 'PDF', 'PCL6', 'PCL5', 'HBP'];
+  const names = ['URF', 'PWG', 'PCLm', 'PDF', 'PCL6', 'PCL5', 'HBP', 'PS'];
   final out = <String>[];
   for (var i = 0; i < names.length; i++) {
     if ((mask & (1 << i)) != 0) out.add(names[i]);
