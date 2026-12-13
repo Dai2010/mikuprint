@@ -11,7 +11,7 @@
  *   https 443 /eSCL/ScannerStatus     -> KP_SCAN_ESCL_TLS
  *   http   80 /eSCL/ScannerStatus     -> KP_SCAN_ESCL
  *   http   80 /eSCL/ScannerCapabilities
- *   http   80 /Scan/Status (Brother)  -> KP_SCAN_BROTHER
+ *   http   80 /Scan/Status            -> KP_SCAN_STATUS
  *   https 443 /Scan/Status
  * 没有 OpenSSL 的构建会跳过 443，只走 80。
  */
@@ -78,9 +78,9 @@ uint8_t kp_scanner_probe(const char *ip, int timeout_ms)
 
     if (!(found & (KP_SCAN_ESCL | KP_SCAN_ESCL_TLS))) {
         if (try_plain(ip, "/Scan/Status", "ScanStatus", timeout_ms))
-            found |= KP_SCAN_BROTHER;
+            found |= KP_SCAN_STATUS;
         else if (try_tls(ip, "/Scan/Status", "ScanStatus", timeout_ms))
-            found |= KP_SCAN_BROTHER;
+            found |= KP_SCAN_STATUS;
     }
 
     return found;
