@@ -1,5 +1,5 @@
 CC      ?= cc
-CFLAGS  ?= -std=c11 -O2 -Wall -Wextra -pthread
+CFLAGS  ?= -std=c11 -D_GNU_SOURCE -O2 -Wall -Wextra -pthread
 LDFLAGS ?= -pthread
 
 # 443 上的 eSCL 需要 TLS。缺 OpenSSL 时静默降级：只探 80。
