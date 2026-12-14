@@ -447,6 +447,7 @@ class _PrintPageState extends State<PrintPage> {
     if (err.contains('设备忙')) return true; // 0x0507
     if (err.startsWith('IPP 状态 0x04')) return true;
     if (err.startsWith('HTTP 4')) return true; // 401 / 404 / 413 …
+    if (err.startsWith('无法连接')) return true; // 一个字节都没发出去
     return false;
   }
 
@@ -455,13 +456,14 @@ class _PrintPageState extends State<PrintPage> {
     final manual = _opts.pagesPerSheet <= 1 && _opts.sides == SidesMode.manualDuplex;
     final plan = manual ? planManualDuplex(pages) : null;
 
-    final passes = <List<int>>[
+    // 背面第二遍里的 null 是占位空白页：奇数页时靠它把纸叠对齐，
+    // 不能当「没有页」过滤掉，否则每张纸的背面都会错位一张。
+    final passes = <List<int?>>[
       if (plan != null && plan.needsSecondPass)
-        plan.frontPass.whereType<int>().toList()
+        plan.frontPass
       else
-        pages,
-      if (plan != null && plan.needsSecondPass)
-        plan.backPass.whereType<int>().toList(),
+        pages.cast<int?>(),
+      if (plan != null && plan.needsSecondPass) plan.backPass,
     ];
 
     final perPass = [for (final p in passes) _sheetsOf(p)];
@@ -474,19 +476,16 @@ class _PrintPageState extends State<PrintPage> {
         await Future<void>.delayed(const Duration(seconds: 2));
       }
       for (final sheet in perPass[pass]) {
+        final label = sheet.map((e) => e?.toString() ?? '空白').join('/');
         if (mounted) {
           setState(() {
-            _stage = '排版 ${sheet.join('/')}';
+            _stage = '排版 $label';
             _progress = (done + 0.05) / total;
           });
         }
         final sheetClock = Stopwatch()..start();
         final raster = await _renderSheet(sheet);
-        if (raster == null) {
-          await PrintTrace.log('排版失败 ${sheet.join("/")} 渲染返回 null');
-          continue;
-        }
-        await PrintTrace.log('排版完成 ${sheet.join("/")} '
+        await PrintTrace.log('排版完成 $label '
             '${raster.$2}x${raster.$3} ${raster.$1.length}B '
             '${sheetClock.elapsedMilliseconds}ms');
         for (var c = 0; c < _opts.copies; c++) {
@@ -538,9 +537,9 @@ class _PrintPageState extends State<PrintPage> {
   List<int> get _pagesToPrint => _selected.toList()..sort();
 
   /// 把一组页按每面页数切成「张」。
-  List<List<int>> _sheetsOf(List<int> pages) {
+  List<List<int?>> _sheetsOf(List<int?> pages) {
     final per = _opts.pagesPerSheet <= 0 ? 1 : _opts.pagesPerSheet;
-    final out = <List<int>>[];
+    final out = <List<int?>>[];
     for (var i = 0; i < pages.length; i += per) {
       out.add(pages.sublist(i, i + per > pages.length ? pages.length : i + per));
     }
@@ -586,7 +585,8 @@ class _PrintPageState extends State<PrintPage> {
   }
 
   /// 把一组页拼到一张纸上（预览与出墨共用这一套几何）。
-  Future<ui.Image?> _composeSheet(List<int> group, int w, int h,
+  /// group 里的 null 是手动双面的占位空白页，占一格但不画内容。
+  Future<ui.Image?> _composeSheet(List<int?> group, int w, int h,
       {bool forPrint = false}) async {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()));
@@ -598,9 +598,15 @@ class _PrintPageState extends State<PrintPage> {
     final used = <ui.Image>[];
     final cells = SheetLayout.cells(Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), group.length);
     for (var i = 0; i < group.length && i < cells.length; i++) {
+      final pageNo = group[i];
+      if (pageNo == null) continue;
       final cell = cells[i];
-      final img = await _pageImage(group[i], cell.width.round());
-      if (img == null) continue;
+      final img = await _pageImage(pageNo, cell.width.round());
+      if (img == null) {
+        // 预览可以少一页，出墨不行：缺页会静默印出一份内容不全的文档。
+        if (forPrint) throw Exception('第 $pageNo 页排版失败');
+        continue;
+      }
       final src = Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble());
       canvas.drawImageRect(
         img,
@@ -623,15 +629,15 @@ class _PrintPageState extends State<PrintPage> {
     return out;
   }
 
-  /// 一张纸出成 RGBA，交给核心编码。
-  Future<(Uint8List, int, int)?> _renderSheet(List<int> group, {int dpi = 300}) async {
+  /// 一张纸出成 RGBA，交给核心编码。失败必须抛出：少印一张也要让用户知道。
+  Future<(Uint8List, int, int)> _renderSheet(List<int?> group, {int dpi = 300}) async {
     final w = _opts.paper.pxWidth(dpi);
     final h = _opts.paper.pxHeight(dpi);
     final img = await _composeSheet(group, w, h, forPrint: true);
-    if (img == null) return null;
+    if (img == null) throw Exception('排版失败');
     final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
     img.dispose();
-    if (data == null) return null;
+    if (data == null) throw Exception('排版失败');
     return (data.buffer.asUint8List(), w, h);
   }
 
