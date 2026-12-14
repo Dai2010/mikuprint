@@ -1,4 +1,6 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "kp_internal.h"
 
 #include <arpa/inet.h>
