@@ -226,6 +226,11 @@ static int raw_send(const char *ip, const char *lang,
         kp_tcp_send_all(fd, "\x1b%-12345X", 9) != 0)
         rc = -1;
 
+    if (kp_log_active()) {
+        kp_log_line("9100 %s %zu bytes -> %s", lang, n, rc == 0 ? "sent" : "failed");
+        kp_log_blob("  >", data, n);
+    }
+
     shutdown(fd, SHUT_WR);
     close(fd);
     return rc;

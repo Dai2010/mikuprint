@@ -187,6 +187,14 @@ int kp_http_request(const char *ip, int port, const char *method, const char *pa
         if (chunked && out_body->len)
             kp_dechunk(out_body);
     }
+    if (kp_log_active()) {
+        kp_log_line("HTTP %s %s://%s:%d%s -> %d req=%zu resp=%zu",
+                    method, port == 443 ? "https" : "http", ip, port, path,
+                    code, body_len, raw.len);
+        if (body && body_len)
+            kp_log_blob("  >", body, body_len);
+        kp_log_blob("  <", raw.p, raw.len);
+    }
     kp_buf_free(&raw);
     return 0;
 }

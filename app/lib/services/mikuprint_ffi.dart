@@ -134,6 +134,11 @@ typedef _NextDart = int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>,
 typedef _SubnetNative = Int32 Function(Pointer<Utf8>, Int32);
 typedef _SubnetDart = int Function(Pointer<Utf8>, int);
 
+typedef _LogOnNative = Int32 Function(Pointer<Utf8>);
+typedef _LogOnDart = int Function(Pointer<Utf8>);
+typedef _LogOffNative = Void Function();
+typedef _LogOffDart = void Function();
+
 typedef ScanBeginResult = ({String job, String error});
 typedef ScanPageResult = ({int rc, String path, String error});
 
@@ -149,6 +154,8 @@ class MikuPrintCore {
   late final _BeginDart _scanBegin;
   late final _NextDart _scanNext;
   late final _SubnetDart _subnet;
+  late final _LogOnDart _logOn;
+  late final _LogOffDart _logOff;
 
   MikuPrintCore._(this._lib) {
     _scan = _lib.lookupFunction<_ScanNative, _ScanDart>('kp_scan_lan');
@@ -161,6 +168,8 @@ class MikuPrintCore {
     _scanBegin = _lib.lookupFunction<_BeginNative, _BeginDart>('kp_scan_begin');
     _scanNext = _lib.lookupFunction<_NextNative, _NextDart>('kp_scan_next');
     _subnet = _lib.lookupFunction<_SubnetNative, _SubnetDart>('kp_local_subnet');
+    _logOn = _lib.lookupFunction<_LogOnNative, _LogOnDart>('kp_log_enable');
+    _logOff = _lib.lookupFunction<_LogOffNative, _LogOffDart>('kp_log_disable');
   }
 
   /// 先按平台找随包 .so，再退回系统路径。
@@ -559,6 +568,23 @@ class MikuPrintCore {
       calloc.free(ipn);
       calloc.free(mimen);
       calloc.free(err);
+    }
+  }
+
+  /// 打开原生侧的报文日志：HTTP / 9100 的请求与回复都会追加进 path。
+  /// 传 null 关闭。原生没加载时静默跳过。
+  static void setNativeLog(String? path) {
+    final core = tryLoad();
+    if (core == null) return;
+    if (path == null || path.isEmpty) {
+      core._logOff();
+      return;
+    }
+    final p = path.toNativeUtf8();
+    try {
+      core._logOn(p);
+    } finally {
+      calloc.free(p);
     }
   }
 

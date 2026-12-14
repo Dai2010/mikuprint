@@ -173,6 +173,11 @@ int kp_print_document(const char *ip, const char *mime,
                       const uint8_t *data, size_t len,
                       int copies, int duplex, char *err, size_t errsz);
 
+/* 排障日志：传入路径即打开（追加写），传 NULL 关闭。打开后每个 HTTP /
+ * 9100 请求与回复都会记进去，正文只保留头 512 / 尾 128 字节。 */
+int  kp_log_enable(const char *path);
+void kp_log_disable(void);
+
 /* Human readable helpers. */
 const char *kp_format_name(uint32_t bit);
 void kp_formats_to_string(uint32_t mask, char *buf, size_t n);

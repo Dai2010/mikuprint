@@ -12,101 +12,13 @@ import 'package:pdfrx/pdfrx.dart';
 import '../models/paper.dart';
 import '../models/print_options.dart';
 import '../services/app_settings.dart';
+import '../services/print_trace.dart';
 import '../services/mikuprint_ffi.dart';
 import '../models/printer_device.dart';
 import '../services/duplex_planner.dart';
 import '../services/page_layout.dart';
 import 'page_select_page.dart';
 import '../theme/app_theme.dart';
-
-/// 打印阶段埋点。闪退时进程直接消失、什么都留不下，这个文件是唯一线索：
-/// 每行写完即 flush，所以「最后一行」就是中断的位置。
-/// 默认关闭，只有打开过调试开关才写 —— 普通用户的设备上不该留这种东西。
-class _PrintTrace {
-  static File? _file;
-  static bool enabled = false;
-  static bool _loaded = false;
-
-  static Future<File?> _open() async {
-    if (_file != null) return _file;
-    try {
-      final dir = await getApplicationSupportDirectory();
-      final f = File('${dir.path}/print-trace.log');
-      if (await f.exists() && await f.length() > 64 * 1024) {
-        final text = await f.readAsString();
-        await f.writeAsString(text.substring(text.length - 8192));
-      }
-      return _file = f;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static Future<File?> _flag() async {
-    try {
-      final dir = await getApplicationSupportDirectory();
-      return File('${dir.path}/debug-log');
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static Future<void> load() async {
-    if (_loaded) return;
-    _loaded = true;
-    try {
-      enabled = await (await _flag())?.exists() ?? false;
-    } catch (_) {
-      enabled = false;
-    }
-  }
-
-  static Future<void> setEnabled(bool v) async {
-    enabled = v;
-    try {
-      final f = await _flag();
-      if (f == null) return;
-      if (v) {
-        await f.writeAsString('on');
-      } else if (await f.exists()) {
-        await f.delete();
-        await clear();
-      }
-    } catch (_) {}
-  }
-
-  static Future<void> log(String stage) async {
-    if (!enabled) return;
-    final f = await _open();
-    if (f == null) return;
-    final now = DateTime.now();
-    final t = '${now.hour.toString().padLeft(2, '0')}:'
-        '${now.minute.toString().padLeft(2, '0')}:'
-        '${now.second.toString().padLeft(2, '0')}';
-    try {
-      await f.writeAsString('$t $stage\n', mode: FileMode.append, flush: true);
-    } catch (_) {}
-  }
-
-  static Future<List<String>> tail(int n) async {
-    final f = await _open();
-    if (f == null || !await f.exists()) return const [];
-    try {
-      final lines = (await f.readAsString()).trimRight().split('\n');
-      if (lines.length == 1 && lines.first.isEmpty) return const [];
-      return lines.length > n ? lines.sublist(lines.length - n) : lines;
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  static Future<void> clear() async {
-    try {
-      final f = await _open();
-      if (f != null && await f.exists()) await f.writeAsString('');
-    } catch (_) {}
-  }
-}
 
 /// 打印页：上面预览，中间打印机名，底部绿色长条。
 /// 右上角是「页面选择」和「设置」。
@@ -147,7 +59,7 @@ class _PrintPageState extends State<PrintPage> {
   @override
   void initState() {
     super.initState();
-    _PrintTrace.load();
+    PrintTrace.ensureLoaded();
     AppSettings.load().then((s) {
       if (!mounted) return;
       setState(() => _opts = _opts.copyWith(paper: s.paper, color: s.color));
@@ -442,15 +354,26 @@ class _PrintPageState extends State<PrintPage> {
       _error = null;
     });
 
-    await _PrintTrace.log(
-        '提交 pages=${pages.length} perSheet=${_opts.pagesPerSheet} '
-        'color=${_opts.colorLabel} paper=${_opts.paper.label}');
+    final p = widget.printer;
+    final clock = Stopwatch()..start();
+    await PrintTrace.log('———— 提交 ————');
+    await PrintTrace.log('文件 ${_isImage ? "图片" : "PDF"} '
+        '${_path!.split("/").last} pages=$_pageCount 选中=${pages.join(",")}');
+    await PrintTrace.log('选项 paper=${_opts.paper.label}(${_opts.paper.width300}x'
+        '${_opts.paper.height300}) color=${_opts.color.name} '
+        'sides=${_opts.sides.name} perSheet=${_opts.pagesPerSheet} '
+        'copies=${_opts.copies} duplexCap=${p.duplex.name}');
+    await PrintTrace.log('设备 ${p.ip} model=${p.model} '
+        'formats=${p.formats.join("/")} proto=${p.preferredProtocol} '
+        'usable=${p.usableProtocols} state=${p.state} (${p.runState})');
 
     try {
       if (_passthroughEligible(pages) && await _sendOriginalPdf()) return;
       await _sendRaster(pages);
-    } catch (e) {
-      await _PrintTrace.log('失败 $e');
+      await PrintTrace.log('完成 总耗时=${clock.elapsedMilliseconds}ms');
+    } catch (e, st) {
+      await PrintTrace.log('总耗时=${clock.elapsedMilliseconds}ms');
+      await PrintTrace.failure(e, st);
       if (!mounted) return;
       setState(() {
         _sending = false;
@@ -490,7 +413,9 @@ class _PrintPageState extends State<PrintPage> {
       });
     }
     final bytes = await File(_path!).readAsBytes();
-    await _PrintTrace.log('直通 PDF ${bytes.length}B');
+    await PrintTrace.log('直通 PDF ${bytes.length}B mime=application/pdf '
+        'copies=${_opts.copies}');
+    final clock = Stopwatch()..start();
     final err = await MikuPrintCore.printDocumentInBackground(
       ip: widget.printer.ip,
       mime: 'application/pdf',
@@ -498,9 +423,9 @@ class _PrintPageState extends State<PrintPage> {
       copies: _opts.copies,
       duplex: _opts.sides == SidesMode.autoDuplex ? 1 : 0,
     );
-    await _PrintTrace.log('直通返回 err=${err ?? "-"}');
+    await PrintTrace.log('直通返回 err=${err ?? "-"} ${clock.elapsedMilliseconds}ms');
     if (err == null) {
-      await _PrintTrace.log('完成');
+      await PrintTrace.log('直通完成');
       if (!mounted) return true;
       setState(() {
         _sending = false;
@@ -545,9 +470,15 @@ class _PrintPageState extends State<PrintPage> {
             _progress = (done + 0.05) / total;
           });
         }
+        final sheetClock = Stopwatch()..start();
         final raster = await _renderSheet(sheet);
-        if (raster == null) continue;
-        await _PrintTrace.log('排版完成 ${sheet.join("/")}');
+        if (raster == null) {
+          await PrintTrace.log('排版失败 ${sheet.join("/")} 渲染返回 null');
+          continue;
+        }
+        await PrintTrace.log('排版完成 ${sheet.join("/")} '
+            '${raster.$2}x${raster.$3} ${raster.$1.length}B '
+            '${sheetClock.elapsedMilliseconds}ms');
         for (var c = 0; c < _opts.copies; c++) {
           if (mounted) {
             setState(() {
@@ -555,9 +486,12 @@ class _PrintPageState extends State<PrintPage> {
               _progress = (done + 0.6) / total;
             });
           }
-          await _PrintTrace.log(
-              '送印 $done/$total ${raster.$2}x${raster.$3} '
-              '${raster.$1.length}B proto=${widget.printer.preferredProtocol}');
+          final sendClock = Stopwatch()..start();
+          await PrintTrace.log(
+              '送印 ${done + 1}/$total proto=${widget.printer.preferredProtocol} '
+              'fmts=0x${_formatsMask().toRadixString(16)} dpi=300 '
+              'duplex=${!manual && _opts.sides == SidesMode.autoDuplex ? 1 : 0} '
+              'color=${_opts.color == ColorMode.color}');
           final err = await MikuPrintCore.printInBackground(
             ip: widget.printer.ip,
             protocol: widget.printer.preferredProtocol,
@@ -569,7 +503,8 @@ class _PrintPageState extends State<PrintPage> {
             duplex: !manual && _opts.sides == SidesMode.autoDuplex ? 1 : 0,
             color: _opts.color == ColorMode.color,
           );
-          await _PrintTrace.log('送印返回 err=${err ?? "-"}');
+          await PrintTrace.log(
+              '送印返回 err=${err ?? "-"} ${sendClock.elapsedMilliseconds}ms');
           if (err != null) throw Exception(err);
           done++;
           if (mounted) setState(() => _progress = done / total);
@@ -577,7 +512,7 @@ class _PrintPageState extends State<PrintPage> {
       }
     }
 
-    await _PrintTrace.log('完成');
+    await PrintTrace.log('光栅完成');
     if (!mounted) return;
     setState(() {
       _sending = false;
@@ -870,8 +805,8 @@ class _PrintPageState extends State<PrintPage> {
 
   /// 长按打印机那一行才进来。普通用户看不到，也就不会被这些字打扰。
   Future<void> _openDiagnostics() async {
-    await _PrintTrace.load();
-    var lines = await _PrintTrace.tail(40);
+    await PrintTrace.ensureLoaded();
+    var lines = await PrintTrace.tail(40);
     if (!mounted) return;
 
     await showModalBottomSheet<void>(
@@ -902,10 +837,10 @@ class _PrintPageState extends State<PrintPage> {
                   contentPadding: EdgeInsets.zero,
                   dense: true,
                   title: const Text('记录打印日志', style: TextStyle(fontSize: 14)),
-                  value: _PrintTrace.enabled,
+                  value: PrintTrace.enabled,
                   onChanged: (v) async {
-                    await _PrintTrace.setEnabled(v);
-                    final fresh = await _PrintTrace.tail(40);
+                    await PrintTrace.setEnabled(v);
+                    final fresh = await PrintTrace.tail(40);
                     setSheet(() => lines = fresh);
                   },
                 ),
@@ -920,7 +855,7 @@ class _PrintPageState extends State<PrintPage> {
                   child: SingleChildScrollView(
                     child: SelectableText(
                       lines.isEmpty
-                          ? (_PrintTrace.enabled ? '还没有记录' : '日志未开启')
+                          ? (PrintTrace.enabled ? '还没有记录' : '日志未开启')
                           : lines.join('\n'),
                       style: const TextStyle(
                           fontSize: 11, fontFamily: 'monospace', height: 1.45),
@@ -942,7 +877,7 @@ class _PrintPageState extends State<PrintPage> {
                     ),
                     TextButton(
                       onPressed: () async {
-                        await _PrintTrace.clear();
+                        await PrintTrace.clear();
                         setSheet(() => lines = const []);
                       },
                       child: const Text('清空'),

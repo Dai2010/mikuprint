@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/paper.dart';
 import '../models/print_options.dart';
 import '../models/printer_device.dart';
 import '../services/app_settings.dart';
+import '../services/print_trace.dart';
 import '../services/printer_store.dart';
 import '../theme/app_theme.dart';
 import 'device_select_page.dart';
@@ -123,6 +125,7 @@ class _HomePageState extends State<HomePage> {
   /// 设置：只放「新任务默认值」与版本，别把打印页里的逐次选项搬上来。
   Future<void> _openSettings() async {
     var s = await AppSettings.load();
+    await PrintTrace.ensureLoaded();
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
@@ -174,6 +177,27 @@ class _HomePageState extends State<HomePage> {
                     onSelectionChanged: (v) => update(s.copyWith(color: v.first)),
                   ),
                   const SizedBox(height: 22),
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('诊断日志', style: TextStyle(fontSize: 14)),
+                    subtitle: const Text('记录打印过程，便于排查',
+                        style: TextStyle(fontSize: 11, color: MikuColors.textSecondary)),
+                    value: PrintTrace.enabled,
+                    onChanged: (v) async {
+                      await PrintTrace.setEnabled(v);
+                      setSheet(() {});
+                    },
+                  ),
+                  if (PrintTrace.enabled)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: () => _openTrace(ctx),
+                        child: const Text('查看日志'),
+                      ),
+                    ),
                   Text(
                     'mikuprint $kAppVersion · GPL-3.0',
                     style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
@@ -183,6 +207,44 @@ class _HomePageState extends State<HomePage> {
             ),
           );
         },
+      ),
+    );
+  }
+
+  /// 查看 / 复制诊断日志。
+  Future<void> _openTrace(BuildContext parent) async {
+    final lines = await PrintTrace.tail(60);
+    if (!parent.mounted) return;
+    await showDialog<void>(
+      context: parent,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MikuColors.card,
+        title: const Text('诊断日志', style: TextStyle(fontSize: 16)),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 320,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              lines.isEmpty ? '还没有记录' : lines.join('\n'),
+              style: const TextStyle(fontSize: 11, fontFamily: 'monospace', height: 1.4),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: lines.isEmpty
+                ? null
+                : () async {
+                    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+                    if (ctx.mounted) Navigator.of(ctx).pop();
+                  },
+            child: const Text('复制'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
       ),
     );
   }

@@ -48,6 +48,11 @@ void kp_md5_hex(const char *s, char out[33]);
 /* mDNS: fills name/pdl/ty/uuid for hosts found on the /24. */
 void kp_mdns_collect(kp_discovered_device_t *list, int n, int listen_ms);
 
+/* 排障日志：开关在 log.c，未打开时是空操作。 */
+int  kp_log_active(void);
+void kp_log_line(const char *fmt, ...);
+void kp_log_blob(const char *tag, const void *data, size_t n);
+
 /* IPP. */
 int kp_ipp_get_attributes(const char *ip, int timeout_ms,
                           kp_device_profile_t *out);

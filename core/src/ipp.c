@@ -138,6 +138,12 @@ static int http_post(const char *ip, int port, const char *path,
         kp_buf_add(&out->body, hdr_end + 4, raw.len - (size_t)(hdr_end + 4 - raw.p));
     if (chunked)
         kp_dechunk(&out->body);
+    if (kp_log_active()) {
+        kp_log_line("IPP %s:%d%s -> %d req=%zu resp=%zu",
+                    ip, port, path, out->status, blen, raw.len);
+        kp_log_blob("  >", body, blen);
+        kp_log_blob("  <", raw.p, raw.len);
+    }
     if (getenv("KP_DEBUG")) {
         size_t show = raw.len < 320 ? raw.len : 320;
         fprintf(stderr, "[http] raw[%zu]: ", raw.len);
