@@ -2,11 +2,18 @@ name: android
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "只补 Linux 包到指定 tag（如 v0.1.10），留空则按当前 ref 发布"
+        required: false
+        default: ""
   push:
     tags: ["v*"]
 
 jobs:
   apk:
+    # 手动补 Linux 包时不必再编一遍 APK。
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.release_tag != '') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -166,4 +173,192 @@ jobs:
           path: |
             mikuprint-signed.apk
             app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+  # Linux 桌面端：core 用 make 出 .so，Flutter 出 bundle，
+  # 再打成 deb / rpm / Arch 三种包，和 APK 挂进同一个 Release。
+  linux:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # libssl-dev 让 core 编出 443 上的 eSCL；libarchive-tools + zstd 手搓 pkg.tar.zst。
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev liblzma-dev libssl-dev libarchive-tools zstd rpm \
+            clang cmake ninja-build pkg-config
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # 仓库里只提交 Dart 与 C 源码，linux 工程同样每次由 flutter create 生成。
+      - name: Scaffold Linux project
+        working-directory: app
+        run: flutter create --platforms=linux --org org.dai2010 --project-name mikuprint .
+
+      - name: Build core
+        run: make -j"$(nproc)"
+
+      - name: Build Linux bundle
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build linux --release
+
+      - name: Stage files
+        run: |
+          set -eux
+          ROOT=dist/root
+          VERSION=$(sed -n 's/^version: *\([0-9][0-9.]*\)+.*/\1/p' app/pubspec.yaml)
+          [ -n "$VERSION" ] || VERSION=${GITHUB_REF_NAME#v}
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+          mkdir -p "$ROOT/usr/lib/mikuprint" "$ROOT/usr/bin" \
+                   "$ROOT/usr/share/applications" \
+                   "$ROOT/usr/share/icons/hicolor/512x512/apps"
+
+          cp -a app/build/linux/x64/release/bundle/. "$ROOT/usr/lib/mikuprint/"
+          install -m 755 build/libmikuprint.so "$ROOT/usr/lib/mikuprint/libmikuprint.so"
+
+          # FFI 按裸 soname 去 dlopen，用 wrapper 把库目录塞进搜索路径。
+          cat > "$ROOT/usr/bin/mikuprint" <<'EOF'
+          #!/bin/sh
+          d=/usr/lib/mikuprint
+          LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$d/mikuprint" "$@"
+          EOF
+          chmod 755 "$ROOT/usr/bin/mikuprint"
+
+          install -m 644 app/assets/icons/app_icon_512.png \
+            "$ROOT/usr/share/icons/hicolor/512x512/apps/mikuprint.png"
+
+          cat > "$ROOT/usr/share/applications/mikuprint.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=mikuprint
+          Comment=Print over the LAN without drivers or the cloud
+          Exec=mikuprint
+          Icon=mikuprint
+          Terminal=false
+          Categories=Utility;
+          EOF
+
+      - name: Package deb
+        run: |
+          set -eux
+          mkdir -p dist/deb/DEBIAN
+          cp -a dist/root/usr dist/deb/
+          cat > dist/deb/DEBIAN/control <<EOF
+          Package: mikuprint
+          Version: $VERSION
+          Architecture: amd64
+          Maintainer: Dai2010 <dai2010@users.noreply.github.com>
+          Section: utils
+          Priority: optional
+          Depends: libc6, libgtk-3-0 | libgtk-3-0t64, libglib2.0-0, libstdc++6, liblzma5, libssl3 | libssl3t64
+          Description: LAN printer discovery and printing without CUPS
+          EOF
+          dpkg-deb --root-owner-group -Zxz --build dist/deb \
+            "dist/mikuprint_${VERSION}_amd64.deb"
+
+      - name: Package rpm
+        run: |
+          set -eux
+          mkdir -p dist/rpmbuild/SOURCES
+          cp -a dist/root dist/rpmbuild/SOURCES/root
+          cat > dist/mikuprint.spec <<EOF
+          Name:      mikuprint
+          Version:   $VERSION
+          Release:   1%{?dist}
+          Summary:   LAN printer discovery and printing without CUPS
+          License:   GPL-3.0-or-later
+          URL:       https://github.com/Dai2010/mikuprint
+          BuildArch: x86_64
+          Requires:  gtk3, glib2, libstdc++, openssl-libs, xz-libs
+
+          %description
+          Finds IPP and Raw-9100 printers on the local network, reads what each
+          one declares and encodes to suit it (URF, PWG Raster, PCLm, PDF, PCL).
+          Also scans over eSCL.
+
+          %install
+          rm -rf %{buildroot}
+          mkdir -p %{buildroot}
+          cp -a %{_sourcedir}/root/usr %{buildroot}/usr
+
+          %files
+          /usr/bin/mikuprint
+          /usr/lib/mikuprint
+          /usr/share/applications/mikuprint.desktop
+          /usr/share/icons/hicolor/512x512/apps/mikuprint.png
+
+          %changelog
+          EOF
+          rpmbuild -bb dist/mikuprint.spec \
+            --define "_topdir $PWD/dist/rpmbuild" \
+            --define "debug_package %{nil}" \
+            --define "_binary_payload w19.xzdio"
+          cp dist/rpmbuild/RPMS/x86_64/mikuprint-"$VERSION"-1*.rpm dist/
+
+      - name: Package Arch
+        run: |
+          set -eux
+          cd dist/root
+          {
+            echo "pkgname = mikuprint"
+            echo "pkgver = ${VERSION}-1"
+            echo "pkgdesc = LAN printer discovery and printing without CUPS"
+            echo "url = https://github.com/Dai2010/mikuprint"
+            echo "builddate = $(date +%s)"
+            echo "packager = Dai2010"
+            echo "size = $(du -sb usr | cut -f1)"
+            echo "arch = x86_64"
+            echo "license = GPL-3.0-or-later"
+            echo "depend = gtk3"
+            echo "depend = glib2"
+            echo "depend = gcc-libs"
+            echo "depend = openssl"
+            echo "depend = xz"
+          } > .PKGINFO
+          bsdtar -czf .MTREE --format=mtree \
+            --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
+            .PKGINFO usr
+          bsdtar --no-fflags -cf - .PKGINFO .MTREE usr | zstd -c -19 -T0 \
+            > "../mikuprint-${VERSION}-1-x86_64.pkg.tar.zst"
+
+      - name: Publish Linux packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          TAG="${{ inputs.release_tag }}"
+          [ -n "$TAG" ] || TAG="${GITHUB_REF_NAME}"
+          case "$TAG" in
+            v*) ;;
+            *) echo "非 tag 运行，只留 artifact"; exit 0 ;;
+          esac
+          DEB="dist/mikuprint_${VERSION}_amd64.deb"
+          RPM=$(ls dist/mikuprint-"$VERSION"-1*.rpm)
+          ARC="dist/mikuprint-${VERSION}-1-x86_64.pkg.tar.zst"
+          ls -l "$DEB" "$RPM" "$ARC"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "mikuprint $TAG" --notes "Linux amd64 桌面端（deb / rpm / Arch）与 Android arm64-v8a。"
+          gh release upload "$TAG" "$DEB" "$RPM" "$ARC" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mikuprint-linux
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.pkg.tar.zst
           if-no-files-found: error
