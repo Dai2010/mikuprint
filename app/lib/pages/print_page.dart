@@ -404,7 +404,7 @@ class _PrintPageState extends State<PrintPage> {
   }
 
   /// 把原 PDF 直接交给设备解析。返回 true 表示这条路已经了结（成功，或
-  /// 失败已上报）；false 表示设备明确不收 PDF，可以退回光栅。
+  /// 失败已上报）；false 表示设备没收下作业，可以退回光栅。
   Future<bool> _sendOriginalPdf() async {
     if (mounted) {
       setState(() {
@@ -436,8 +436,18 @@ class _PrintPageState extends State<PrintPage> {
       return true;
     }
     // 核心把 0x040A / 0x0411 译成「设备不接受 …」，说明这机器不解析 PDF。
-    if (err.contains('不接受')) return false;
+    if (_rejectedBeforeJob(err)) return false;
     throw Exception(err);
+  }
+
+  /// 只有设备「明确拒收」才允许退回光栅再走 9100 —— 那种情况作业没被收下。
+  /// 超时、断流不在此列：作业可能已经进了队列，再发一次就是重复打印。
+  bool _rejectedBeforeJob(String err) {
+    if (err.contains('不接受')) return true; // 0x040A / 0x0411
+    if (err.contains('设备忙')) return true; // 0x0507
+    if (err.startsWith('IPP 状态 0x04')) return true;
+    if (err.startsWith('HTTP 4')) return true; // 401 / 404 / 413 …
+    return false;
   }
 
   Future<void> _sendRaster(List<int> pages) async {
@@ -488,13 +498,15 @@ class _PrintPageState extends State<PrintPage> {
           }
           final sendClock = Stopwatch()..start();
           await PrintTrace.log(
-              '送印 ${done + 1}/$total proto=${widget.printer.preferredProtocol} '
+              '送印 ${done + 1}/$total usable=${widget.printer.usableProtocols} '
               'fmts=0x${_formatsMask().toRadixString(16)} dpi=300 '
               'duplex=${!manual && _opts.sides == SidesMode.autoDuplex ? 1 : 0} '
               'color=${_opts.color == ColorMode.color}');
           final err = await MikuPrintCore.printInBackground(
             ip: widget.printer.ip,
-            protocol: widget.printer.preferredProtocol,
+            // 传完整掩码而不是 preferred：core 按「631 优先、9100 兜底」排候选，
+            // 只给 preferred 时另一边根本不会进候选表，631 一失败就无路可走。
+            protocol: widget.printer.usableProtocols,
             formats: _formatsMask(),
             rgba: raster.$1,
             width: raster.$2,
