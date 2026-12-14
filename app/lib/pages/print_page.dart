@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../models/paper.dart';
@@ -15,6 +16,54 @@ import '../services/duplex_planner.dart';
 import '../services/page_layout.dart';
 import 'page_select_page.dart';
 import '../theme/app_theme.dart';
+
+/// 打印阶段埋点。闪退时进程直接消失、什么都留不下，这个文件是唯一线索：
+/// 每行写完即 flush，所以「最后一行」就是中断的位置。
+class _PrintTrace {
+  static File? _file;
+
+  static Future<File?> _open() async {
+    if (_file != null) return _file;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final f = File('${dir.path}/print-trace.log');
+      if (await f.exists() && await f.length() > 64 * 1024) {
+        final text = await f.readAsString();
+        await f.writeAsString(text.substring(text.length - 8192));
+      }
+      return _file = f;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> log(String stage) async {
+    final f = await _open();
+    if (f == null) return;
+    final now = DateTime.now();
+    final t = '${now.hour.toString().padLeft(2, '0')}:'
+        '${now.minute.toString().padLeft(2, '0')}:'
+        '${now.second.toString().padLeft(2, '0')}';
+    try {
+      await f.writeAsString('$t $stage\n', mode: FileMode.append, flush: true);
+    } catch (_) {}
+  }
+
+  /// 上次没走到「完成」或「失败」，把最后一步带回来。
+  static Future<String?> interrupted() async {
+    final f = await _open();
+    if (f == null || !await f.exists()) return null;
+    try {
+      final text = (await f.readAsString()).trimRight();
+      if (text.isEmpty) return null;
+      final last = text.split('\n').last;
+      if (last.contains('完成') || last.contains('失败')) return null;
+      return last;
+    } catch (_) {
+      return null;
+    }
+  }
+}
 
 /// 打印页：上面预览，中间打印机名，底部绿色长条。
 /// 右上角是「页面选择」和「设置」。
@@ -51,6 +100,14 @@ class _PrintPageState extends State<PrintPage> {
   String? _error;
 
   static const _barColor = Color(0xFF2F6BEA);
+
+  @override
+  void initState() {
+    super.initState();
+    _PrintTrace.interrupted().then((s) {
+      if (s != null && mounted) setState(() => _error = '上次打印中断于「$s」');
+    });
+  }
 
   @override
   void dispose() {
@@ -340,10 +397,15 @@ class _PrintPageState extends State<PrintPage> {
       _error = null;
     });
 
+    await _PrintTrace.log(
+        '提交 pages=${pages.length} perSheet=${_opts.pagesPerSheet} '
+        'color=${_opts.colorLabel} paper=${_opts.paper.label}');
+
     try {
       if (_passthroughEligible(pages) && await _sendOriginalPdf()) return;
       await _sendRaster(pages);
     } catch (e) {
+      await _PrintTrace.log('失败 $e');
       if (!mounted) return;
       setState(() {
         _sending = false;
@@ -383,6 +445,7 @@ class _PrintPageState extends State<PrintPage> {
       });
     }
     final bytes = await File(_path!).readAsBytes();
+    await _PrintTrace.log('直通 PDF ${bytes.length}B');
     final err = await MikuPrintCore.printDocumentInBackground(
       ip: widget.printer.ip,
       mime: 'application/pdf',
@@ -390,7 +453,9 @@ class _PrintPageState extends State<PrintPage> {
       copies: _opts.copies,
       duplex: _opts.sides == SidesMode.autoDuplex ? 1 : 0,
     );
+    await _PrintTrace.log('直通返回 err=${err ?? "-"}');
     if (err == null) {
+      await _PrintTrace.log('完成');
       if (!mounted) return true;
       setState(() {
         _sending = false;
@@ -437,6 +502,7 @@ class _PrintPageState extends State<PrintPage> {
         }
         final raster = await _renderSheet(sheet);
         if (raster == null) continue;
+        await _PrintTrace.log('排版完成 ${sheet.join("/")}');
         for (var c = 0; c < _opts.copies; c++) {
           if (mounted) {
             setState(() {
@@ -444,6 +510,9 @@ class _PrintPageState extends State<PrintPage> {
               _progress = (done + 0.6) / total;
             });
           }
+          await _PrintTrace.log(
+              '送印 $done/$total ${raster.$2}x${raster.$3} '
+              '${raster.$1.length}B proto=${widget.printer.preferredProtocol}');
           final err = await MikuPrintCore.printInBackground(
             ip: widget.printer.ip,
             protocol: widget.printer.preferredProtocol,
@@ -455,6 +524,7 @@ class _PrintPageState extends State<PrintPage> {
             duplex: !manual && _opts.sides == SidesMode.autoDuplex ? 1 : 0,
             color: _opts.color == ColorMode.color,
           );
+          await _PrintTrace.log('送印返回 err=${err ?? "-"}');
           if (err != null) throw Exception(err);
           done++;
           if (mounted) setState(() => _progress = done / total);
@@ -462,6 +532,7 @@ class _PrintPageState extends State<PrintPage> {
       }
     }
 
+    await _PrintTrace.log('完成');
     if (!mounted) return;
     setState(() {
       _sending = false;
