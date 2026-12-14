@@ -224,7 +224,7 @@ static int raw_send(const char *ip, const char *lang,
     if (kp_tcp_send_all(fd, hdr, (size_t)hn) != 0 ||
         kp_tcp_send_all(fd, data, n) != 0 ||
         kp_tcp_send_all(fd, "\x1b%-12345X", 9) != 0)
-        rc = -1;
+        rc = -2;   /* 写了一半：设备那边可能已经收到作业 */
 
     if (kp_log_active()) {
         kp_log_line("9100 %s %zu bytes -> %s", lang, n, rc == 0 ? "sent" : "failed");
@@ -614,8 +614,13 @@ static int send_candidate(const char *ip, const cand_t *c,
                            : (c->fmt == KP_FMT_URF) ? "URF"
                                                     : "PCL";
         rc = raw_send(ip, lang, (const uint8_t *)doc.p, doc.len, 8000);
-        if (rc != 0 && err && errsz)
-            snprintf(err, errsz, "9100 发送失败");
+        if (rc != 0) {
+            /* 9100 没有回执通道：写失败就是「不知道设备收下了没有」。 */
+            if (ipp_status)
+                *ipp_status = (rc == -2) ? -2 : -1;
+            if (err && errsz)
+                snprintf(err, errsz, rc == -2 ? "9100 已发出，没有回执" : "9100 连不上");
+        }
     }
 
     kp_buf_free(&doc);
@@ -738,6 +743,13 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
                 rc = 0;
                 break;
             }
+        }
+        /* -2：请求已经送进设备但没等到回执。作业可能已经进队，
+         * 这时候换格式或换通道都会再印一份，只能停下让用户确认。 */
+        if (st == -2) {
+            snprintf(last, sizeof last, "%s：%s", kp_format_name(cands[i].fmt),
+                     e[0] ? e : "已发出，没有回执");
+            break;
         }
 
         if (e[0])
