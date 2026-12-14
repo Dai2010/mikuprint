@@ -539,8 +539,10 @@ static int build_candidates(uint8_t protocol, uint32_t formats, cand_t *c)
          * 而 9100 加 PJL 进同一个解码器反而过。 */
         if (formats & KP_FMT_URF)  c[n++] = (cand_t){KP_FMT_URF, TP_RAW};
         if (formats & KP_FMT_PWG)  c[n++] = (cand_t){KP_FMT_PWG, TP_RAW};
-        /* 9100 开着但设备什么都没声明：PCL 光栅是唯一能试的，试一次。 */
-        if (!(formats & (KP_FMT_PCL5 | KP_FMT_PCL6 | KP_FMT_PS |
+        /* 什么都没声明时盲猜 PCL。631 还活着就说明设备能被好好问清楚，
+         * 别拿猜出来的格式去赌纸；只有 9100 是唯一通道时才试。 */
+        if (!(protocol & KP_PORT_IPP_631) &&
+            !(formats & (KP_FMT_PCL5 | KP_FMT_PCL6 | KP_FMT_PS |
                          KP_FMT_PWG | KP_FMT_URF)))
             c[n++] = (cand_t){KP_FMT_PCL6, TP_RAW};
     }
@@ -635,15 +637,22 @@ int kp_print_document(const char *ip, const char *mime,
         copies = 1;
 
     int st = -1;
-    int rc = kp_ipp_send_document(ip, "/ipp/print",
-                                  mime && *mime ? mime : "application/pdf",
+    const char *fmt = mime && *mime ? mime : "application/pdf";
+    int rc = kp_ipp_send_document(ip, "/ipp/print", fmt,
                                   data, len, copies, duplex, &st, err, errsz);
+    /* 0x0507 busy：作业没被收下，等两秒原地重发一次，和光栅路径一致。 */
+    if (rc != 0 && st == 0x0507) {
+        sleep(2);
+        st = -1;
+        rc = kp_ipp_send_document(ip, "/ipp/print", fmt,
+                                  data, len, copies, duplex, &st, err, errsz);
+    }
     if (rc == 0)
         return 0;
 
     /* 0x040A unsupported / 0x0411 document-format-error：设备不收这种格式。 */
     if (err && errsz && (st == 0x040A || st == 0x0411))
-        snprintf(err, errsz, "设备不接受 %s", mime && *mime ? mime : "该格式");
+        snprintf(err, errsz, "设备不接受 %s", fmt);
     else if (err && errsz && st == 0x0507)
         snprintf(err, errsz, "设备忙");
     return -1;
