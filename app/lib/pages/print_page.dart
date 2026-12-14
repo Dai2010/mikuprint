@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
 
@@ -19,8 +20,11 @@ import '../theme/app_theme.dart';
 
 /// 打印阶段埋点。闪退时进程直接消失、什么都留不下，这个文件是唯一线索：
 /// 每行写完即 flush，所以「最后一行」就是中断的位置。
+/// 默认关闭，只有打开过调试开关才写 —— 普通用户的设备上不该留这种东西。
 class _PrintTrace {
   static File? _file;
+  static bool enabled = false;
+  static bool _loaded = false;
 
   static Future<File?> _open() async {
     if (_file != null) return _file;
@@ -37,7 +41,41 @@ class _PrintTrace {
     }
   }
 
+  static Future<File?> _flag() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      return File('${dir.path}/debug-log');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+    try {
+      enabled = await (await _flag())?.exists() ?? false;
+    } catch (_) {
+      enabled = false;
+    }
+  }
+
+  static Future<void> setEnabled(bool v) async {
+    enabled = v;
+    try {
+      final f = await _flag();
+      if (f == null) return;
+      if (v) {
+        await f.writeAsString('on');
+      } else if (await f.exists()) {
+        await f.delete();
+        await clear();
+      }
+    } catch (_) {}
+  }
+
   static Future<void> log(String stage) async {
+    if (!enabled) return;
     final f = await _open();
     if (f == null) return;
     final now = DateTime.now();
@@ -49,19 +87,23 @@ class _PrintTrace {
     } catch (_) {}
   }
 
-  /// 上次没走到「完成」或「失败」，把最后一步带回来。
-  static Future<String?> interrupted() async {
+  static Future<List<String>> tail(int n) async {
     final f = await _open();
-    if (f == null || !await f.exists()) return null;
+    if (f == null || !await f.exists()) return const [];
     try {
-      final text = (await f.readAsString()).trimRight();
-      if (text.isEmpty) return null;
-      final last = text.split('\n').last;
-      if (last.contains('完成') || last.contains('失败')) return null;
-      return last;
+      final lines = (await f.readAsString()).trimRight().split('\n');
+      if (lines.length == 1 && lines.first.isEmpty) return const [];
+      return lines.length > n ? lines.sublist(lines.length - n) : lines;
     } catch (_) {
-      return null;
+      return const [];
     }
+  }
+
+  static Future<void> clear() async {
+    try {
+      final f = await _open();
+      if (f != null && await f.exists()) await f.writeAsString('');
+    } catch (_) {}
   }
 }
 
@@ -104,9 +146,7 @@ class _PrintPageState extends State<PrintPage> {
   @override
   void initState() {
     super.initState();
-    _PrintTrace.interrupted().then((s) {
-      if (s != null && mounted) setState(() => _error = '上次打印中断于「$s」');
-    });
+    _PrintTrace.load();
   }
 
   @override
@@ -823,13 +863,109 @@ class _PrintPageState extends State<PrintPage> {
     );
   }
 
+  /// 长按打印机那一行才进来。普通用户看不到，也就不会被这些字打扰。
+  Future<void> _openDiagnostics() async {
+    await _PrintTrace.load();
+    var lines = await _PrintTrace.tail(40);
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MikuColors.card,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text('诊断', style: TextStyle(fontSize: 16)),
+                    const Spacer(),
+                    Text('${lines.length} 行',
+                        style: const TextStyle(
+                            fontSize: 12, color: MikuColors.textSecondary)),
+                  ],
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('记录打印日志', style: TextStyle(fontSize: 14)),
+                  value: _PrintTrace.enabled,
+                  onChanged: (v) async {
+                    await _PrintTrace.setEnabled(v);
+                    final fresh = await _PrintTrace.tail(40);
+                    setSheet(() => lines = fresh);
+                  },
+                ),
+                Container(
+                  width: double.infinity,
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.35),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      lines.isEmpty
+                          ? (_PrintTrace.enabled ? '还没有记录' : '日志未开启')
+                          : lines.join('\n'),
+                      style: const TextStyle(
+                          fontSize: 11, fontFamily: 'monospace', height: 1.45),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    TextButton(
+                      onPressed: lines.isEmpty
+                          ? null
+                          : () async {
+                              await Clipboard.setData(
+                                  ClipboardData(text: lines.join('\n')));
+                              if (ctx.mounted) Navigator.of(ctx).pop();
+                            },
+                      child: const Text('复制'),
+                    ),
+                    TextButton(
+                      onPressed: () async {
+                        await _PrintTrace.clear();
+                        setSheet(() => lines = const []);
+                      },
+                      child: const Text('清空'),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: const Text('关闭'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPrinterLine() {
     final p = widget.printer;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      color: MikuColors.card,
-      child: Row(
+    return GestureDetector(
+      onLongPress: _openDiagnostics,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        color: MikuColors.card,
+        child: Row(
         children: [
           Expanded(
             child: Column(
@@ -853,6 +989,7 @@ class _PrintPageState extends State<PrintPage> {
             ),
         ],
       ),
+        ),
     );
   }
 
