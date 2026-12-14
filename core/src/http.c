@@ -145,7 +145,8 @@ int kp_http_request(const char *ip, int port, const char *method, const char *pa
     kp_buf_free(&req);
     if (send_failed) {
         close(fd);
-        return -1;
+        /* -2：连上了但请求没干净写出去，对端可能已经收到一部分。 */
+        return -2;
     }
 
     kp_buf_t raw = {0};
@@ -154,7 +155,8 @@ int kp_http_request(const char *ip, int port, const char *method, const char *pa
 
     if (!raw.p || raw.len == 0) {
         kp_buf_free(&raw);
-        return -1;
+        /* -3：请求发出去了，对端一个字节都没回 —— 作业可能已被收下。 */
+        return -3;
     }
 
     char *hdr_end = strstr(raw.p, "\r\n\r\n");
@@ -164,7 +166,7 @@ int kp_http_request(const char *ip, int port, const char *method, const char *pa
     char *hcopy = malloc(hlen + 1);
     if (!hcopy) {
         kp_buf_free(&raw);
-        return -1;
+        return -3;
     }
     memcpy(hcopy, raw.p, hlen);
     hcopy[hlen] = '\0';

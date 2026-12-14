@@ -81,10 +81,14 @@ static int http_post(const char *ip, int port, const char *path,
                      path, ip, port, blen,
                      auth ? "Authorization: " : "",
                      auth ? auth : "");
-    if (n <= 0 || kp_tcp_send_all(fd, hdr, (size_t)n) != 0 ||
-        kp_tcp_send_all(fd, body, blen) != 0) {
+    if (n <= 0) {
         close(fd);
         return -1;
+    }
+    if (kp_tcp_send_all(fd, hdr, (size_t)n) != 0 ||
+        kp_tcp_send_all(fd, body, blen) != 0) {
+        close(fd);
+        return -2;   /* 请求没写干净，对端可能已经收到一部分 */
     }
 
     kp_buf_t raw = {0};
@@ -93,7 +97,7 @@ static int http_post(const char *ip, int port, const char *path,
 
     if (!raw.p) {
         kp_buf_free(&raw);
-        return -1;
+        return -3;   /* 发出去了却没回执，作业可能已被收下 */
     }
 
     out->status = 0;
@@ -274,7 +278,9 @@ int kp_ipp_get_attributes(const char *ip, int timeout_ms,
         if (build_digest_auth(r.www_auth, path, auth, sizeof auth) == 0) {
             kp_buf_free(&r.body);
             memset(&r, 0, sizeof r);
-            http_post(ip, 631, path, req, rlen, auth, timeout_ms, &r);
+            /* 重发的结果不能丢：失败就当这次探测没成功，别去读空响应。 */
+            if (http_post(ip, 631, path, req, rlen, auth, timeout_ms, &r) != 0)
+                return -1;
         }
     }
 
@@ -472,9 +478,14 @@ int kp_ipp_send_document(const char *ip, const char *path, const char *fmt,
 
     http_resp_t r;
     memset(&r, 0, sizeof r);
-    if (http_post(ip, 631, path, body, hlen + len, NULL, 8000, &r) != 0) {
+    int cr = http_post(ip, 631, path, body, hlen + len, NULL, 8000, &r);
+    if (cr != 0) {
         free(body);
-        if (err && errsz) snprintf(err, errsz, "无法连接 631");
+        /* -1 连不上，一个字节都没发；其余情况作业可能已经进了设备。 */
+        if (ipp_status)
+            *ipp_status = (cr == -1) ? -1 : -2;
+        if (err && errsz)
+            snprintf(err, errsz, cr == -1 ? "无法连接 631" : "631 已发出，没有回执");
         return -1;
     }
 
@@ -483,7 +494,16 @@ int kp_ipp_send_document(const char *ip, const char *path, const char *fmt,
         if (build_digest_auth(r.www_auth, path, auth, sizeof auth) == 0) {
             kp_buf_free(&r.body);
             memset(&r, 0, sizeof r);
-            http_post(ip, 631, path, body, hlen + len, auth, 8000, &r);
+            cr = http_post(ip, 631, path, body, hlen + len, auth, 8000, &r);
+            if (cr != 0) {
+                free(body);
+                if (ipp_status)
+                    *ipp_status = (cr == -1) ? -1 : -2;
+                if (err && errsz)
+                    snprintf(err, errsz,
+                             cr == -1 ? "无法连接 631" : "631 已发出，没有回执");
+                return -1;
+            }
         }
     }
     free(body);
