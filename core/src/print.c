@@ -103,13 +103,15 @@ static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
         return 0;
 
     memcpy(hdr, "PwgRaster", 9);          /* MediaClass */
+    uint32_t pw = (uint32_t)((long)w * 72 / dpi);  /* PageSize 点数 */
+    uint32_t ph_pt = (uint32_t)((long)h * 72 / dpi);
     put_be32(hdr + 276, (uint32_t)dpi);   /* HWResolution[0] */
     put_be32(hdr + 280, (uint32_t)dpi);   /* HWResolution[1] */
     put_be32(hdr + 292, (uint32_t)w);     /* ImagingBoundingBox right (点) */
     put_be32(hdr + 296, (uint32_t)h);     /* ImagingBoundingBox top */
     put_be32(hdr + 340, 1);               /* NumCopies */
-    put_be32(hdr + 352, (uint32_t)((long)w * 72 / dpi)); /* PageSize[0] 点 */
-    put_be32(hdr + 356, (uint32_t)((long)h * 72 / dpi)); /* PageSize[1] 点 */
+    put_be32(hdr + 352, pw);              /* PageSize[0] */
+    put_be32(hdr + 356, ph_pt);           /* PageSize[1] */
     put_be32(hdr + 372, (uint32_t)w);     /* cupsWidth */
     put_be32(hdr + 376, (uint32_t)h);     /* cupsHeight */
     put_be32(hdr + 384, 1);               /* cupsBitsPerColor */
@@ -118,11 +120,12 @@ static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
     put_be32(hdr + 396, 0);               /* cupsColorOrder: chunky */
     put_be32(hdr + 400, 3);               /* cupsColorSpace: K */
     put_be32(hdr + 420, 1);               /* cupsNumColors */
-    /* cupsInteger[3..6] 是成像框像素，[7] 固定 0xffffff，跟 CUPS 一样。 */
+    /* cupsInteger[3..6] 是成像框像素。[5][6] 从 PageSize 点数反算，
+     * 跟 CUPS 一样会有 1–4 像素的取整差，别直接塞 w/h。 */
     put_be32(hdr + 464, 0);
     put_be32(hdr + 468, 0);
-    put_be32(hdr + 472, (uint32_t)w);
-    put_be32(hdr + 476, (uint32_t)h);
+    put_be32(hdr + 472, pw * (uint32_t)dpi / 72);
+    put_be32(hdr + 476, ph_pt * (uint32_t)dpi / 72);
     put_be32(hdr + 480, 0xffffff);
 
     kp_buf_add(out, hdr, PWG_HS);
