@@ -11,6 +11,7 @@ import 'package:pdfrx/pdfrx.dart';
 
 import '../models/paper.dart';
 import '../models/print_options.dart';
+import '../services/app_settings.dart';
 import '../services/mikuprint_ffi.dart';
 import '../models/printer_device.dart';
 import '../services/duplex_planner.dart';
@@ -147,6 +148,10 @@ class _PrintPageState extends State<PrintPage> {
   void initState() {
     super.initState();
     _PrintTrace.load();
+    AppSettings.load().then((s) {
+      if (!mounted) return;
+      setState(() => _opts = _opts.copyWith(paper: s.paper, color: s.color));
+    });
   }
 
   @override

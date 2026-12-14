@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../models/paper.dart';
+import '../models/print_options.dart';
 import '../models/printer_device.dart';
+import '../services/app_settings.dart';
 import '../services/printer_store.dart';
 import '../theme/app_theme.dart';
 import 'device_select_page.dart';
@@ -117,6 +120,73 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// 设置：只放「新任务默认值」与版本，别把打印页里的逐次选项搬上来。
+  Future<void> _openSettings() async {
+    var s = await AppSettings.load();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MikuColors.card,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          Future<void> update(AppSettings next) async {
+            setSheet(() => s = next);
+            await AppSettings.save(next);
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('设置', style: TextStyle(fontSize: 17)),
+                  const SizedBox(height: 16),
+                  const Text('默认纸型',
+                      style: TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: PaperSize.values.map((p) {
+                      return ChoiceChip(
+                        label: Text(p.label),
+                        selected: s.paper == p,
+                        onSelected: (_) => update(s.copyWith(paper: p)),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('默认色彩',
+                      style: TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
+                  const SizedBox(height: 8),
+                  SegmentedButton<ColorMode>(
+                    segments: const [
+                      ButtonSegment(value: ColorMode.mono, label: Text('黑白')),
+                      ButtonSegment(value: ColorMode.color, label: Text('彩色')),
+                    ],
+                    selected: {s.color},
+                    onSelectionChanged: (v) => update(s.copyWith(color: v.first)),
+                  ),
+                  const SizedBox(height: 22),
+                  Text(
+                    'mikuprint $kAppVersion · GPL-3.0',
+                    style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -126,7 +196,7 @@ class _HomePageState extends State<HomePage> {
           IconButton(
             tooltip: '设置',
             icon: const Icon(Icons.settings_outlined),
-            onPressed: () {},
+            onPressed: _openSettings,
           ),
         ],
       ),
