@@ -13,13 +13,8 @@
 
 #define PWG_HS 1796
 
-static void put_le32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
-}
+/* 定义在 URF 那一节，PWG 页头是网络序，先声明。 */
+static void put_be32(uint8_t *p, uint32_t v);
 
 /* RGBA -> 8 位灰度。URF 直接用它，保留抗锯齿；其余格式再抖成 1bpp。 */
 static void rgba_to_gray(const uint8_t *rgba, int w, int h, uint8_t *gray)
@@ -57,49 +52,97 @@ static void gray_to_1bpp(const uint8_t *gray, int w, int h, uint8_t *bits)
     }
 }
 
+/* 一行的 modified PackBits（CUPS 写法）：0x00–0x7F 重复下一字节 N+1 次，
+ * 0x81–0xFF 原样 N 字节。返回写入长度；out 至少 bpl*2+2 字节。 */
+static size_t pwg_packbits(const uint8_t *line, int bpl, uint8_t *out)
+{
+    size_t o = 0;
+    int i = 0;
+    while (i < bpl) {
+        int run = 1;
+        while (i + run < bpl && line[i + run] == line[i] && run < 128)
+            run++;
+
+        if (run >= 2) {
+            out[o++] = (uint8_t)(run - 1);
+            out[o++] = line[i];
+            i += run;
+            continue;
+        }
+
+        int start = i;
+        int lit = 1;
+        i++;
+        while (i < bpl && lit < 128) {
+            /* 遇到两个相同字节就收尾，交给重复段去写 */
+            if (i + 1 < bpl && line[i] == line[i + 1])
+                break;
+            lit++;
+            i++;
+        }
+        out[o++] = (uint8_t)(257 - lit);
+        memcpy(out + o, line + start, (size_t)lit);
+        o += (size_t)lit;
+    }
+    return o;
+}
+
+/* PWG Raster 按 CUPS 的实际输出写：文件头 4 字节同步字，每页再来 1796 字节
+ * 的 cups_page_header2_t（网络序，首字段 MediaClass = "PwgRaster"），
+ * 之后每行是「重复行数 − 1」再跟 PackBits 数据。
+ * 字段位置由 cups_page_header2_t 的布局决定：宽度 372、高度 376、
+ * 每色位数 384、每像位数 388、每行字节 392、色彩序 396、色彩空间 400。 */
 static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *out)
 {
     int bpl = (w + 7) / 8;
+
+    kp_buf_add(out, "RaS2", 4);
+
     uint8_t *hdr = calloc(1, PWG_HS);
     if (!hdr)
         return 0;
 
-    memcpy(hdr, "RaS2", 4);
-    put_le32(hdr + 4, 2);           /* version */
-    put_le32(hdr + 8, PWG_HS);      /* header length */
-    put_le32(hdr + 12, PWG_HS);     /* page header length */
-    put_le32(hdr + 16, 1);          /* page number */
-    put_le32(hdr + 20, 1);          /* total pages */
-    put_le32(hdr + 24, 1);          /* bits per color */
-    put_le32(hdr + 28, 0);          /* color order: chunky */
-    put_le32(hdr + 32, 3);          /* color space: Black */
-    put_le32(hdr + 36, 1);          /* number of colors */
-    put_le32(hdr + 40, 1);          /* bits per pixel */
-    put_le32(hdr + 44, (uint32_t)bpl); /* bytes per line */
-    put_le32(hdr + 48, (uint32_t)w);
-    put_le32(hdr + 52, (uint32_t)h);
-    put_le32(hdr + 56, (uint32_t)dpi);
-    put_le32(hdr + 60, (uint32_t)dpi);
-    /* 64 起是保留区与 MediaType 等字段。0 即 auto；CUPS/libcupsfilters 的
-     * PWG 输出同样不填 media 号（源码里还是 TODO），我们跟着留 0。 */
+    memcpy(hdr, "PwgRaster", 9);          /* MediaClass */
+    put_be32(hdr + 276, (uint32_t)dpi);   /* HWResolution[0] */
+    put_be32(hdr + 280, (uint32_t)dpi);   /* HWResolution[1] */
+    put_be32(hdr + 292, (uint32_t)w);     /* ImagingBoundingBox right (点) */
+    put_be32(hdr + 296, (uint32_t)h);     /* ImagingBoundingBox top */
+    put_be32(hdr + 340, 1);               /* NumCopies */
+    put_be32(hdr + 352, (uint32_t)((long)w * 72 / dpi)); /* PageSize[0] 点 */
+    put_be32(hdr + 356, (uint32_t)((long)h * 72 / dpi)); /* PageSize[1] 点 */
+    put_be32(hdr + 372, (uint32_t)w);     /* cupsWidth */
+    put_be32(hdr + 376, (uint32_t)h);     /* cupsHeight */
+    put_be32(hdr + 384, 1);               /* cupsBitsPerColor */
+    put_be32(hdr + 388, 1);               /* cupsBitsPerPixel */
+    put_be32(hdr + 392, (uint32_t)bpl);   /* cupsBytesPerLine */
+    put_be32(hdr + 396, 0);               /* cupsColorOrder: chunky */
+    put_be32(hdr + 400, 3);               /* cupsColorSpace: K */
+    put_be32(hdr + 420, 1);               /* cupsNumColors */
+    /* cupsInteger[3..6] 是成像框像素，[7] 固定 0xffffff，跟 CUPS 一样。 */
+    put_be32(hdr + 464, 0);
+    put_be32(hdr + 468, 0);
+    put_be32(hdr + 472, (uint32_t)w);
+    put_be32(hdr + 476, (uint32_t)h);
+    put_be32(hdr + 480, 0xffffff);
 
     kp_buf_add(out, hdr, PWG_HS);
     free(hdr);
 
-    /* K 通道 1 = 墨（黑），内部 1 也是黑，直接照写不取反。 */
+    /* K 通道 1 = 墨，内部 1 也是墨，不取反。 */
     uint8_t *row = malloc((size_t)bpl);
     uint8_t *prev = malloc((size_t)bpl);
-    if (!row || !prev) {
+    uint8_t *packed = malloc((size_t)bpl * 2 + 8);
+    if (!row || !prev || !packed) {
         free(row);
         free(prev);
+        free(packed);
         return 0;
     }
+
     int prev_len = 0;
     int repeat = 0;
     for (int y = 0; y < h; y++) {
-        const uint8_t *src = bits + (size_t)y * bpl;
-        for (int i = 0; i < bpl; i++)
-            row[i] = src[i];
+        memcpy(row, bits + (size_t)y * bpl, (size_t)bpl);
 
         if (prev_len && memcmp(row, prev, (size_t)bpl) == 0 && repeat < 255) {
             repeat++;
@@ -107,8 +150,9 @@ static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
         }
         if (prev_len) {
             uint8_t rc = (uint8_t)repeat;
+            size_t n = pwg_packbits(prev, bpl, packed);
             kp_buf_add(out, &rc, 1);
-            kp_buf_add(out, prev, (size_t)bpl);
+            kp_buf_add(out, packed, n);
         }
         memcpy(prev, row, (size_t)bpl);
         prev_len = bpl;
@@ -116,11 +160,14 @@ static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
     }
     if (prev_len) {
         uint8_t rc = (uint8_t)repeat;
+        size_t n = pwg_packbits(prev, bpl, packed);
         kp_buf_add(out, &rc, 1);
-        kp_buf_add(out, prev, (size_t)bpl);
+        kp_buf_add(out, packed, n);
     }
+
     free(row);
     free(prev);
+    free(packed);
     return out->len;
 }
 
