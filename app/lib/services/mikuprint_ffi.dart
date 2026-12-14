@@ -415,6 +415,8 @@ class MikuPrintCore {
 
   /// 同 [printRgbaSync]，但放到独立 isolate —— 一张 A4 300 dpi 的编码
   /// 要几百毫秒，留在 UI 线程会把进度条冻住。
+  /// 位图在主 isolate 分配成 native 缓冲，再把地址交给 worker：跨 isolate
+  /// 传字节会整份复制，一页就多出 35 MB，手机容易被系统回收。
   static Future<String?> printInBackground({
     required String ip,
     required int protocol,
@@ -426,25 +428,57 @@ class MikuPrintCore {
     int copies = 1,
     int duplex = 0,
     bool color = false,
+  }) async {
+    final buf = calloc<Uint8>(rgba.length);
+    try {
+      buf.asTypedList(rgba.length).setAll(0, rgba);
+      final addr = buf.address;
+      return await Isolate.run(() {
+        final core = MikuPrintCore.tryLoad();
+        if (core == null) return 'libmikuprint.so 加载失败';
+        return core.printRgbaAt(
+          addr,
+          ip: ip,
+          protocol: protocol,
+          formats: formats,
+          width: width,
+          height: height,
+          dpi: dpi,
+          copies: copies,
+          duplex: duplex,
+          color: color,
+        );
+      });
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  /// 从调用方已分配好的 RGBA 缓冲发一页；不释放 addr。
+  String? printRgbaAt(
+    int addr, {
+    required String ip,
+    required int protocol,
+    required int formats,
+    required int width,
+    required int height,
+    int dpi = 600,
+    int copies = 1,
+    int duplex = 0,
+    bool color = false,
   }) {
-    // 35 MB 的 RGBA 直接捕获会复制一遍，用 TransferableTypedData 交出去。
-    final payload = TransferableTypedData.fromList([rgba]);
-    return Isolate.run(() {
-      final core = MikuPrintCore.tryLoad();
-      if (core == null) return 'libmikuprint.so 加载失败';
-      return core.printRgbaSync(
-        ip: ip,
-        protocol: protocol,
-        formats: formats,
-        rgba: payload.materialize().asUint8List(),
-        width: width,
-        height: height,
-        dpi: dpi,
-        copies: copies,
-        duplex: duplex,
-        color: color,
-      );
-    });
+    final ipn = ip.toNativeUtf8();
+    final err = calloc<Uint8>(256);
+    try {
+      final rc = _print(ipn, protocol, formats, Pointer<Uint8>.fromAddress(addr),
+          width, height, dpi, copies, duplex, color ? 1 : 0, err.cast<Utf8>(), 256);
+      if (rc == 0) return null;
+      final msg = _strAt(err, 256);
+      return msg.isEmpty ? '发送失败' : msg;
+    } finally {
+      calloc.free(ipn);
+      calloc.free(err);
+    }
   }
 
   /// 原始文档直通：PDF 之类设备自己会解析的格式，不做光栅化。
@@ -481,19 +515,51 @@ class MikuPrintCore {
     required Uint8List data,
     int copies = 1,
     int duplex = 0,
+  }) async {
+    final buf = calloc<Uint8>(data.length);
+    try {
+      buf.asTypedList(data.length).setAll(0, data);
+      final addr = buf.address;
+      return await Isolate.run(() {
+        final core = MikuPrintCore.tryLoad();
+        if (core == null) return 'libmikuprint.so 加载失败';
+        return core.printDocumentAt(
+          addr,
+          data.length,
+          ip: ip,
+          mime: mime,
+          copies: copies,
+          duplex: duplex,
+        );
+      });
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  /// 从调用方已分配好的文档缓冲发一次；不释放 addr。
+  String? printDocumentAt(
+    int addr,
+    int len, {
+    required String ip,
+    required String mime,
+    int copies = 1,
+    int duplex = 0,
   }) {
-    final payload = TransferableTypedData.fromList([data]);
-    return Isolate.run(() {
-      final core = MikuPrintCore.tryLoad();
-      if (core == null) return 'libmikuprint.so 加载失败';
-      return core.printDocumentSync(
-        ip: ip,
-        mime: mime,
-        data: payload.materialize().asUint8List(),
-        copies: copies,
-        duplex: duplex,
-      );
-    });
+    final ipn = ip.toNativeUtf8();
+    final mimen = mime.toNativeUtf8();
+    final err = calloc<Uint8>(256);
+    try {
+      final rc = _printDoc(ipn, mimen, Pointer<Uint8>.fromAddress(addr), len,
+          copies, duplex, err.cast<Utf8>(), 256);
+      if (rc == 0) return null;
+      final msg = _strAt(err, 256);
+      return msg.isEmpty ? '发送失败' : msg;
+    } finally {
+      calloc.free(ipn);
+      calloc.free(mimen);
+      calloc.free(err);
+    }
   }
 
   /// 本机所在网段（a.b.c.0/24），取不到时返回空串。

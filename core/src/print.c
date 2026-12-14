@@ -65,39 +65,62 @@ static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
         return 0;
 
     memcpy(hdr, "RaS2", 4);
-    put_le32(hdr + 4, 2);
-    put_le32(hdr + 8, PWG_HS);
-    put_le32(hdr + 12, PWG_HS);
-    put_le32(hdr + 16, 1);      /* page number */
-    put_le32(hdr + 20, 1);      /* total pages */
-    put_le32(hdr + 24, 3);      /* colorspace: K */
-    put_le32(hdr + 28, 1);      /* duplex: none */
-    put_le32(hdr + 32, 1);      /* quality */
-    put_le32(hdr + 36, (uint32_t)bpl);
-    put_le32(hdr + 40, 0);      /* compression: none */
-    /* 44 = MediaType。0 是 auto；CUPS/libcupsfilters 的 PWG 输出同样不填这个
-     * 数字（源码里还是 TODO），我们跟着留 0，不写拍脑袋的枚举值。 */
-    put_le32(hdr + 44, 0);
+    put_le32(hdr + 4, 2);           /* version */
+    put_le32(hdr + 8, PWG_HS);      /* header length */
+    put_le32(hdr + 12, PWG_HS);     /* page header length */
+    put_le32(hdr + 16, 1);          /* page number */
+    put_le32(hdr + 20, 1);          /* total pages */
+    put_le32(hdr + 24, 1);          /* bits per color */
+    put_le32(hdr + 28, 0);          /* color order: chunky */
+    put_le32(hdr + 32, 3);          /* color space: Black */
+    put_le32(hdr + 36, 1);          /* number of colors */
+    put_le32(hdr + 40, 1);          /* bits per pixel */
+    put_le32(hdr + 44, (uint32_t)bpl); /* bytes per line */
     put_le32(hdr + 48, (uint32_t)w);
     put_le32(hdr + 52, (uint32_t)h);
     put_le32(hdr + 56, (uint32_t)dpi);
     put_le32(hdr + 60, (uint32_t)dpi);
-    put_le32(hdr + 64, 0);
+    /* 64 起是保留区与 MediaType 等字段。0 即 auto；CUPS/libcupsfilters 的
+     * PWG 输出同样不填 media 号（源码里还是 TODO），我们跟着留 0。 */
 
     kp_buf_add(out, hdr, PWG_HS);
     free(hdr);
 
-    /* PWG 的 K 通道 1 表示白，与内部「1=黑」相反。 */
+    /* K 通道 1 = 墨（黑），内部 1 也是黑，直接照写不取反。 */
     uint8_t *row = malloc((size_t)bpl);
-    if (!row)
+    uint8_t *prev = malloc((size_t)bpl);
+    if (!row || !prev) {
+        free(row);
+        free(prev);
         return 0;
+    }
+    int prev_len = 0;
+    int repeat = 0;
     for (int y = 0; y < h; y++) {
         const uint8_t *src = bits + (size_t)y * bpl;
         for (int i = 0; i < bpl; i++)
-            row[i] = (uint8_t)~src[i];
-        kp_buf_add(out, row, (size_t)bpl);
+            row[i] = src[i];
+
+        if (prev_len && memcmp(row, prev, (size_t)bpl) == 0 && repeat < 255) {
+            repeat++;
+            continue;
+        }
+        if (prev_len) {
+            uint8_t rc = (uint8_t)repeat;
+            kp_buf_add(out, &rc, 1);
+            kp_buf_add(out, prev, (size_t)bpl);
+        }
+        memcpy(prev, row, (size_t)bpl);
+        prev_len = bpl;
+        repeat = 0;
+    }
+    if (prev_len) {
+        uint8_t rc = (uint8_t)repeat;
+        kp_buf_add(out, &rc, 1);
+        kp_buf_add(out, prev, (size_t)bpl);
     }
     free(row);
+    free(prev);
     return out->len;
 }
 
@@ -457,8 +480,13 @@ static int build_candidates(uint8_t protocol, uint32_t formats, cand_t *c)
         if (formats & KP_FMT_PCL5) c[n++] = (cand_t){KP_FMT_PCL5, TP_RAW};
         if (formats & KP_FMT_PCL6) c[n++] = (cand_t){KP_FMT_PCL6, TP_RAW};
         if (formats & KP_FMT_PS)   c[n++] = (cand_t){KP_FMT_PS, TP_RAW};
+        /* 同一份光栅换个通道再试一次：631 常因格式名或头字段被判 0x0411，
+         * 而 9100 加 PJL 进同一个解码器反而过。 */
+        if (formats & KP_FMT_URF)  c[n++] = (cand_t){KP_FMT_URF, TP_RAW};
+        if (formats & KP_FMT_PWG)  c[n++] = (cand_t){KP_FMT_PWG, TP_RAW};
         /* 9100 开着但设备什么都没声明：PCL 光栅是唯一能试的，试一次。 */
-        if (!(formats & (KP_FMT_PCL5 | KP_FMT_PCL6 | KP_FMT_PS)))
+        if (!(formats & (KP_FMT_PCL5 | KP_FMT_PCL6 | KP_FMT_PS |
+                         KP_FMT_PWG | KP_FMT_URF)))
             c[n++] = (cand_t){KP_FMT_PCL6, TP_RAW};
     }
     return n;
@@ -499,35 +527,36 @@ static int send_candidate(const char *ip, const cand_t *c,
 {
     kp_buf_t doc = {0};
     int rc = -1;
+    int built = 0;
+
+    /* 先按格式编码，再看从哪个口送出去 —— 同一份 PWG 既能进 631 也能进 9100。 */
+    if (c->fmt == KP_FMT_PWG) {
+        built = pwg_encode(bits, w, h, dpi, &doc) > 0;
+    } else if (c->fmt == KP_FMT_URF) {
+        if (color && rgb)
+            built = urf_encode(rgb, w, h, dpi, 3, 24, 1, urf_scale(dpi), &doc) > 0;
+        else
+            built = urf_encode(gray, w, h, dpi, 1, 8, 0, urf_scale(dpi), &doc) > 0;
+    } else if (c->fmt == KP_FMT_PCL5 || c->fmt == KP_FMT_PCL6) {
+        built = pcl5_encode(bits, w, h, dpi, copies, duplex, &doc) > 0;
+    }
+
+    if (!built) {
+        if (err && errsz)
+            snprintf(err, errsz, "%s 编码尚未实现", kp_format_name(c->fmt));
+        kp_buf_free(&doc);
+        return -1;
+    }
 
     if (c->transport == TP_IPP) {
-        int built = 0;
-        if (c->fmt == KP_FMT_PWG)
-            built = pwg_encode(bits, w, h, dpi, &doc) > 0;
-        else if (c->fmt == KP_FMT_URF) {
-            if (color && rgb)
-                built = urf_encode(rgb, w, h, dpi, 3, 24, 1, urf_scale(dpi), &doc) > 0;
-            else
-                built = urf_encode(gray, w, h, dpi, 1, 8, 0, urf_scale(dpi), &doc) > 0;
-        }
-
-        if (!built) {
-            if (err && errsz)
-                snprintf(err, errsz, "%s 编码尚未实现", kp_format_name(c->fmt));
-            kp_buf_free(&doc);
-            return -1;
-        }
         rc = kp_ipp_send_document(ip, "/ipp/print", fmt_mime(c->fmt),
                                   (const uint8_t *)doc.p, doc.len,
                                   copies, duplex, ipp_status, err, errsz);
     } else {
-        if (c->fmt != KP_FMT_PCL5 && c->fmt != KP_FMT_PCL6) {
-            if (err && errsz)
-                snprintf(err, errsz, "%s 编码尚未实现", kp_format_name(c->fmt));
-            return -1;
-        }
-        if (pcl5_encode(bits, w, h, dpi, copies, duplex, &doc) > 0)
-            rc = raw_send(ip, "PCL", (const uint8_t *)doc.p, doc.len, 8000);
+        const char *lang = (c->fmt == KP_FMT_PWG)   ? "PWG"
+                           : (c->fmt == KP_FMT_URF) ? "URF"
+                                                    : "PCL";
+        rc = raw_send(ip, lang, (const uint8_t *)doc.p, doc.len, 8000);
         if (rc != 0 && err && errsz)
             snprintf(err, errsz, "9100 发送失败");
     }

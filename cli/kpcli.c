@@ -185,7 +185,7 @@ static int cmd_print(int argc, char **argv)
 static int cmd_testpage(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "用法: kpcli testpage <ip> [pwg|pcl] [dpi]\n");
+        fprintf(stderr, "用法: kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi] [ipp|raw]\n");
         return 1;
     }
     const char *ip = argv[2];
@@ -202,6 +202,9 @@ static int cmd_testpage(int argc, char **argv)
         }
     }
     int dpi = argc > 4 ? atoi(argv[4]) : 300;
+    uint8_t port = KP_PORT_IPP_631;
+    if (argc > 5 && strcmp(argv[5], "raw") == 0)
+        port = KP_PORT_RAW_9100;
 
     int w = dpi * 2480 / 300;
     int h = dpi * 3508 / 300;
@@ -235,7 +238,7 @@ static int cmd_testpage(int argc, char **argv)
     }
 
     char err[192] = "";
-    int rc = kp_print_rgba(ip, KP_PORT_IPP_631, fmt, rgba, w, h, dpi, 1, 0, color,
+    int rc = kp_print_rgba(ip, port, fmt, rgba, w, h, dpi, 1, 0, color,
                            err, sizeof err);
     printf("rc=%d %s\n", rc, err);
     free(rgba);

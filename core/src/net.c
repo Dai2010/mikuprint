@@ -29,8 +29,10 @@ int kp_tcp_connect(const char *ip, int port, int timeout_ms)
     fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 
     int rc = connect(fd, (struct sockaddr *)&sa, sizeof sa);
-    if (rc == 0)
+    if (rc == 0) {
+        fcntl(fd, F_SETFL, fl); /* 立即连上时也得把非阻塞撤掉，否则大包发送会 EAGAIN */
         return fd;
+    }
     if (errno != EINPROGRESS) {
         close(fd);
         return -1;
@@ -55,11 +57,22 @@ int kp_tcp_connect(const char *ip, int port, int timeout_ms)
 int kp_tcp_send_all(int fd, const void *data, size_t n)
 {
     const unsigned char *p = data;
+    long long deadline = kp_now_ms() + 8000;
     while (n) {
         ssize_t w = send(fd, p, n, 0);
         if (w < 0) {
             if (errno == EINTR)
                 continue;
+            /* 发送缓冲满了：等可写再续，别把一张 A4 判成大失败。 */
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                long long left = deadline - kp_now_ms();
+                if (left <= 0)
+                    return -1;
+                struct pollfd pfd = {fd, POLLOUT, 0};
+                if (poll(&pfd, 1, (int)left) <= 0)
+                    return -1;
+                continue;
+            }
             return -1;
         }
         p += w;
