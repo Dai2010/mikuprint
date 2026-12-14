@@ -77,7 +77,10 @@ int kp_raw9100_send_file(const char *ip, const char *lang,
                      int32_t *state, char *state_msg, size_t state_sz);
 
 /* 二进制安全的 HTTP/1.1 请求。headers/out_body 可为 NULL。
- * 自动解 Transfer-Encoding: chunked（eSCL 取图是 chunked）。 */
+ * 自动解 Transfer-Encoding: chunked（eSCL 取图是 chunked）。
+ * 返回 0 成功；-1 连不上（一个字节都没发出去）；-2 连上了但请求没写干净；
+ * -3 请求发出去了却没收到任何回执。后两种情况下对端可能已经收下这份作业，
+ * 调用方据此决定能不能换通道重发。 */
 int kp_http_request(const char *ip, int port, const char *method, const char *path,
                     const char *ctype, const void *body, size_t body_len,
                     int timeout_ms, int *status_out,
