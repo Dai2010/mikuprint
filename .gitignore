@@ -1,5 +1,7 @@
 build/
 core/src/*.o
+core/third_party/mupdf/generated/
+__pycache__/
 *.o
 *.a
 *.so

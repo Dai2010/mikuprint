@@ -358,6 +358,138 @@ static int cmd_print_raw(int argc, char **argv)
     return rc == 0 ? 0 : 1;
 }
 
+static uint64_t fnv1a64(const unsigned char *p, size_t n)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static int cmd_pdfinfo(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "用法: kpcli pdfinfo <文件> [mem]\n");
+        return 1;
+    }
+    char err[192] = "";
+    kp_pdf_t *doc = NULL;
+    if (argc > 3 && strcmp(argv[3], "mem") == 0) {
+        FILE *f = fopen(argv[2], "rb");
+        if (!f) {
+            fprintf(stderr, "无法打开: %s\n", argv[2]);
+            return 1;
+        }
+        fseek(f, 0, SEEK_END);
+        long len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        unsigned char *buf = len > 0 ? malloc((size_t)len) : NULL;
+        if (!buf || (long)fread(buf, 1, (size_t)len, f) != len) {
+            fclose(f);
+            free(buf);
+            fprintf(stderr, "无法打开: %s\n", argv[2]);
+            return 1;
+        }
+        fclose(f);
+        doc = kp_pdf_open_memory(buf, (size_t)len, err, sizeof err);
+        free(buf);
+    } else {
+        doc = kp_pdf_open_file(argv[2], err, sizeof err);
+    }
+    if (!doc) {
+        fprintf(stderr, "无法打开: %s\n", err);
+        return 1;
+    }
+    int n = kp_pdf_page_count(doc);
+    printf("pages=%d\n", n);
+    for (int i = 0; i < n; i++) {
+        double w = 0, h = 0;
+        int rc = kp_pdf_page_size(doc, i, &w, &h);
+        if (rc != 0) {
+            kp_pdf_close(doc);
+            fprintf(stderr, "page %d 尺寸读取失败: %d\n", i, rc);
+            return 1;
+        }
+        printf("page %d %.2fx%.2fpt\n", i, w, h);
+    }
+    kp_pdf_close(doc);
+    return 0;
+}
+
+static int pdf_render_common(kp_pdf_t *doc, int page, int dpi,
+                             int max_w, int max_h, const char *out_path)
+{
+    unsigned char *rgb = NULL;
+    int w = 0, h = 0;
+    char err[192] = "";
+    int rc;
+    if (max_w > 0)
+        rc = kp_pdf_render_rgb_fit(doc, page, max_w, max_h, &rgb, &w, &h,
+                                   err, sizeof err);
+    else
+        rc = kp_pdf_render_rgb(doc, page, dpi, &rgb, &w, &h, err, sizeof err);
+    if (rc != 0) {
+        fprintf(stderr, "渲染失败 rc=%d %s\n", rc, err);
+        return 1;
+    }
+    size_t bytes = (size_t)w * (size_t)h * 3;
+    printf("%dx%d bytes=%zu fnv64=%016llx\n", w, h, bytes,
+           (unsigned long long)fnv1a64(rgb, bytes));
+    if (out_path) {
+        FILE *f = fopen(out_path, "wb");
+        if (!f) {
+            fprintf(stderr, "写文件失败: %s\n", out_path);
+            free(rgb);
+            return 1;
+        }
+        size_t wrote = fwrite(rgb, 1, bytes, f);
+        fclose(f);
+        if (wrote != bytes) {
+            fprintf(stderr, "写文件不完整: %s\n", out_path);
+            free(rgb);
+            return 1;
+        }
+    }
+    free(rgb);
+    return 0;
+}
+
+static int cmd_pdfrender(int argc, char **argv)
+{
+    if (argc < 5) {
+        fprintf(stderr,
+                "用法: kpcli pdfrender <文件> <页码> <dpi> [输出.rgb]\n"
+                "      kpcli pdfrender <文件> <页码> fit <最大宽> <最大高> [输出.rgb]\n");
+        return 1;
+    }
+    char err[192] = "";
+    kp_pdf_t *doc = kp_pdf_open_file(argv[2], err, sizeof err);
+    if (!doc) {
+        fprintf(stderr, "无法打开: %s\n", err);
+        return 1;
+    }
+    int page = atoi(argv[3]);
+    int rc;
+    if (strcmp(argv[4], "fit") == 0) {
+        if (argc < 7) {
+            kp_pdf_close(doc);
+            fprintf(stderr, "fit 需要最大宽和最大高\n");
+            return 1;
+        }
+        int mw = atoi(argv[5]), mh = atoi(argv[6]);
+        const char *out = argc > 7 ? argv[7] : NULL;
+        rc = pdf_render_common(doc, page, 0, mw, mh, out);
+    } else {
+        int dpi = atoi(argv[4]);
+        const char *out = argc > 5 ? argv[5] : NULL;
+        rc = pdf_render_common(doc, page, dpi, 0, 0, out);
+    }
+    kp_pdf_close(doc);
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -369,7 +501,10 @@ int main(int argc, char **argv)
                 "      kpcli print-raw <ip> <文件> <PDF|PCL|POSTSCRIPT>\n"
                 "      kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi]\n"
                 "      kpcli urfdump <文件> [color]\n"
-                "      kpcli pwgdump <文件> [dpi]\n");
+                "      kpcli pwgdump <文件> [dpi]\n"
+                "      kpcli pdfinfo <文件>\n"
+                "      kpcli pdfrender <文件> <页码> <dpi> [输出.rgb]\n"
+                "      kpcli pdfrender <文件> <页码> fit <最大宽> <最大高> [输出.rgb]\n");
         return 1;
     }
     if (strcmp(argv[1], "scan") == 0)
@@ -390,6 +525,10 @@ int main(int argc, char **argv)
         return cmd_urfdump(argc, argv);
     if (strcmp(argv[1], "pwgdump") == 0)
         return cmd_pwgdump(argc, argv);
+    if (strcmp(argv[1], "pdfinfo") == 0)
+        return cmd_pdfinfo(argc, argv);
+    if (strcmp(argv[1], "pdfrender") == 0)
+        return cmd_pdfrender(argc, argv);
     fprintf(stderr, "未知子命令: %s\n", argv[1]);
     return 1;
 }

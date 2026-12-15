@@ -63,12 +63,15 @@ jobs:
           sed -i 's/compileSdkVersion 34/compileSdkVersion 36/' app/build.gradle.kts || true
           grep -n "compileSdk" app/build.gradle.kts
 
-      - name: Build core (embedded libcups)
+      - name: Build core (embedded libcups + MuPDF)
         env:
           # 后续加 armeabi-v7a / x86 / x86_64 只需改这里
           ANDROID_ABIS: arm64-v8a
         run: |
+          set -eux
           NDK=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* | sort -V | tail -1)
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          MUPDF_XCFLAGS="-fPIC -DNOTO_SMALL -DTOFU_NOTO -DFZ_ENABLE_HYPHEN=0"
           for ABI in $ANDROID_ABIS; do
             case "$ABI" in
               arm64-v8a)   TARGET=aarch64-linux-android24 ;;
@@ -77,14 +80,24 @@ jobs:
               x86_64)      TARGET=x86_64-linux-android24 ;;
               *) echo "unknown ABI: $ABI" >&2; exit 1 ;;
             esac
-            CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/$TARGET-clang"
+            CLANG="$TOOLCHAIN/$TARGET-clang"
+            CLANGXX="$TOOLCHAIN/$TARGET-clang++"
+            MUPDF_OUT="$PWD/build/mupdf-$ABI"
+            make -C core/third_party/mupdf OS=Linux OUT="$MUPDF_OUT" libs \
+              html=no xps=no svg=no mujs=no brotli=no extract=no barcode=no \
+              tesseract=no HAVE_OBJCOPY=no USE_SYSTEM_LIBS=no \
+              XCFLAGS="$MUPDF_XCFLAGS" \
+              CC="$CLANG" CXX="$CLANGXX" AR=ar RANLIB=ranlib
             mkdir -p "app/android/app/src/main/jniLibs/$ABI"
             "$CLANG" -shared -fPIC -O2 -g0 -std=gnu11 -pthread -D_GNU_SOURCE \
               -D_CUPS_SOURCE \
               -Icore/include -Icore/src \
               -Icore/third_party/cups -Icore/third_party/cups/cups \
+              -Icore/third_party/mupdf/include \
               -o "app/android/app/src/main/jniLibs/$ABI/libmikuprint.so" \
-              core/src/*.c core/third_party/cups/cups/*.c
+              core/src/*.c core/third_party/cups/cups/*.c \
+              "$MUPDF_OUT/libmupdf.a" "$MUPDF_OUT/libmupdf-third.a" \
+              -lm -llog
             ls -lh "app/android/app/src/main/jniLibs/$ABI/"
           done
 
@@ -218,6 +231,9 @@ jobs:
 
       - name: Build core
         run: make -j"$(nproc)"
+
+      - name: Test core (offline)
+        run: python3 tests/test_pdf.py build/kpcli
 
       - name: Build Linux bundle
         working-directory: app

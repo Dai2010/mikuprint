@@ -173,6 +173,41 @@ int kp_print_document(const char *ip, const char *mime,
                       const uint8_t *data, size_t len,
                       int copies, int duplex, char *err, size_t errsz);
 
+/* ---- PDF 渲染（内嵌 MuPDF）---- */
+
+enum {
+    KP_PDF_ERR_ARGS      = -1,  /* 参数为空或越界 */
+    KP_PDF_ERR_OPEN      = -2,  /* 文件打不开 */
+    KP_PDF_ERR_FORMAT    = -3,  /* 不是 PDF / 损坏 / 没有页面 */
+    KP_PDF_ERR_ENCRYPTED = -4,  /* 加密且需要口令 */
+    KP_PDF_ERR_PAGE      = -5,  /* 页号越界 */
+    KP_PDF_ERR_RENDER    = -6   /* 渲染失败，含尺寸过大或内存不足 */
+};
+
+typedef struct kp_pdf kp_pdf_t;
+
+/* 成功返回文档句柄；失败返回 NULL 并在 err 写原因。
+ * kp_pdf_open_memory 会复制一份数据，调用方随后可释放原缓冲。 */
+kp_pdf_t *kp_pdf_open_file(const char *path, char *err, size_t errsz);
+kp_pdf_t *kp_pdf_open_memory(const void *data, size_t len,
+                             char *err, size_t errsz);
+void kp_pdf_close(kp_pdf_t *doc);
+
+int kp_pdf_page_count(const kp_pdf_t *doc);
+
+/* 第 index 页（0 起）显示尺寸，单位 pt（1/72 英寸），已计入页面旋转。 */
+int kp_pdf_page_size(kp_pdf_t *doc, int index, double *w_pt, double *h_pt);
+
+/* 第 index 页按 dpi 渲染为 8 位 sRGB，3 字节/像素，*out_rgb 由调用方 free()。 */
+int kp_pdf_render_rgb(kp_pdf_t *doc, int index, int dpi,
+                      uint8_t **out_rgb, int *width, int *height,
+                      char *err, size_t errsz);
+
+/* 同上去等比缩放，使输出不超过 max_w x max_h 像素。 */
+int kp_pdf_render_rgb_fit(kp_pdf_t *doc, int index, int max_w, int max_h,
+                          uint8_t **out_rgb, int *width, int *height,
+                          char *err, size_t errsz);
+
 /* 排障日志：传入路径即打开（追加写），传 NULL 关闭。打开后每个 HTTP /
  * 9100 请求与回复都会记进去，正文只保留头 512 / 尾 128 字节。 */
 int  kp_log_enable(const char *path);
