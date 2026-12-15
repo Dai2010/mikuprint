@@ -51,6 +51,7 @@ void kp_mdns_collect(kp_discovered_device_t *list, int n, int listen_ms);
 /* 排障日志：开关在 log.c，未打开时是空操作。 */
 int  kp_log_active(void);
 void kp_log_line(const char *fmt, ...);
+void kp_wprint_log(const char *tag, const char *fmt, ...);
 void kp_log_blob(const char *tag, const void *data, size_t n);
 
 /* IPP. */

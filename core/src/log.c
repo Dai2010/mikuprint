@@ -87,6 +87,18 @@ static void hex_dump(FILE *f, const uint8_t *p, size_t n)
     }
 }
 
+void kp_wprint_log(const char *tag, const char *fmt, ...)
+{
+    if (!kp_log_active())
+        return;
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    kp_log_line("%s: %s", tag ? tag : "wprint", msg);
+}
+
 void kp_log_blob(const char *tag, const void *data, size_t n)
 {
     if (!kp_log_active() || !data || !n)
