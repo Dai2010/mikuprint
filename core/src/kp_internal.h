@@ -45,7 +45,12 @@ long kp_tcp_read_http(int fd, kp_buf_t *out, int timeout_ms);
 void kp_md5(const void *data, size_t n, unsigned char out[16]);
 void kp_md5_hex(const char *s, char out[33]);
 
-/* mDNS: fills name/pdl/ty/uuid for hosts found on the /24. */
+/* IPP 端口：默认 631；测试可用 KP_IPP_PORT 覆盖。 */
+int kp_ipp_port(void);
+
+/* mDNS: collect devices from answers without requiring a prior port scan. */
+int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms);
+/* Legacy helper kept for callers that already have a slot array. */
 void kp_mdns_collect(kp_discovered_device_t *list, int n, int listen_ms);
 
 /* 排障日志：开关在 log.c，未打开时是空操作。 */
@@ -67,6 +72,12 @@ int kp_pwg_dump(const char *path, const uint8_t *rgba, int width, int height, in
 /* 调试：把 RGBA 页编码成 URF 落盘（kpcli urfdump 用）。 */
 int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height,
                 int dpi, int color);
+
+/* 调试：用 wprint 的 PWG / PCLm 编码器把 RGBA 落盘。 */
+int kp_wprint_encode_rgba(uint32_t fmt, const uint8_t *rgba, int width, int height,
+                          int dpi, int copies, int duplex, int color, kp_buf_t *out);
+int kp_wprint_dump(const char *path, const char *fmt, const uint8_t *rgba,
+                   int width, int height, int dpi, int color);
 
 /* 调试：把文件原样从 9100 发送，PJL 指定语言（PDF/PCL/...）。 */
 int kp_raw9100_send_file(const char *ip, const char *lang,

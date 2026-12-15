@@ -24,6 +24,7 @@
 #define MIME_TYPE_PDF     "application/pdf"
 #define MIME_TYPE_PCLM    "application/PCLm"
 #define MIME_TYPE_PWG     "image/pwg-raster"
+#define MIME_TYPE_URF     "image/urf"
 typedef enum {
     INPUT_MIME_TYPE_PDF,
     INPUT_MIME_TYPE_PCLM,
@@ -36,6 +37,7 @@ typedef enum {
 #define PRINT_FORMAT_PCLM  MIME_TYPE_PCLM
 #define PRINT_FORMAT_PDF   MIME_TYPE_PDF
 #define PRINT_FORMAT_PWG   MIME_TYPE_PWG
+#define PRINT_FORMAT_URF   MIME_TYPE_URF
 #define PRINT_FORMAT_AUTO  "application/octet-stream"
 
 #endif // __MIME_TYPES_H__

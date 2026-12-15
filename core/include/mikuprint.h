@@ -69,6 +69,10 @@ typedef struct {
     char    mdns_ty[128];   /* ty= from mDNS TXT */
     uint8_t is_cups;        /* 631 only and speaks CUPS -> hidden by default */
     uint8_t scan_protocols; /* KP_SCAN_*, 0 when the device has no scanner */
+    char    mdns_rp[128];   /* rp= from mDNS TXT (IPP resource path) */
+    char    mdns_note[128]; /* note= from mDNS TXT */
+    char    mdns_product[128]; /* product= from mDNS TXT */
+    char    mdns_adminurl[128]; /* adminurl= from mDNS TXT */
 } kp_discovered_device_t;
 
 /* Stage 2 output. */
@@ -89,9 +93,35 @@ typedef struct {
     uint8_t     scan_protocols; /* KP_SCAN_*, 0 when no scanner */
     int32_t     state;          /* IPP printer-state: 3 idle, 4 printing, 5 stopped */
     char        state_message[128];
+    /* Extended capability model (appended for ABI-compatible growth). */
+    char        media_default[64];
+    char        media_sizes[8][40];
+    char        media_types[8][40];
+    char        media_trays[8][40];
+    char        color_modes[6][24];
+    char        sides[6][24];
+    int32_t     resolutions[10];
+    int32_t     print_qualities[4];
+    int32_t     max_copies;
+    uint8_t     media_size_count;
+    uint8_t     media_type_count;
+    uint8_t     media_tray_count;
+    uint8_t     color_mode_count;
+    uint8_t     sides_count;
+    uint8_t     resolution_count;
+    uint8_t     print_quality_count;
+    uint8_t     borderless;
+    uint8_t     can_print_pdf;
+    uint8_t     can_print_pclm;
+    uint8_t     can_print_pwg;
+    uint8_t     can_print_urf;
+    uint8_t     can_print_pcl5;
+    uint8_t     can_print_pcl6;
+    uint8_t     can_print_ps;
 } kp_device_profile_t;
 
 typedef void (*kp_progress_fn)(int scanned, int total, void *ud);
+typedef void (*kp_found_fn)(const kp_discovered_device_t *dev, void *ud);
 
 /* Derive the local /24 prefix as "a.b.c.0/24" into buf. Returns 0 on success. */
 int kp_local_subnet(char *buf, size_t n);
@@ -101,9 +131,24 @@ int kp_scan_lan(const char *subnet, int timeout_ms,
                 kp_discovered_device_t *out, int max,
                 kp_progress_fn fn, void *ud);
 
+/* Same scan, plus an incremental callback for each device as it is confirmed.
+ * The callback runs synchronously on the scanning thread. */
+int kp_scan_lan_ex(const char *subnet, int timeout_ms,
+                   kp_discovered_device_t *out, int max,
+                   kp_found_fn on_found, kp_progress_fn fn, void *ud);
+
+/* Merge two discovery lists by IP and non-empty UUID, preserving saved fields. */
+int kp_merge_discovered(kp_discovered_device_t *out, int max,
+                        const kp_discovered_device_t *a, int na,
+                        const kp_discovered_device_t *b, int nb);
+
 /* Stage 2: probe 631 and 9100 concurrently for one device. */
 int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
                     kp_device_profile_t *out);
+
+/* Probe a manually entered IP: detect open ports read-only, then run the
+ * normal concurrent IPP / raw probe. */
+int kp_probe_address(const char *ip, int timeout_ms, kp_device_profile_t *out);
 
 /* Stage 2 split, so the UI can show one row per step. */
 int kp_probe_ipp(const char *ip, int timeout_ms, kp_device_profile_t *out);

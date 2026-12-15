@@ -14,15 +14,18 @@
 #define MDNS_GROUP "224.0.0.251"
 #define MDNS_PORT  5353
 #define MAX_RR     192
+#define MAX_MDNS_DEV 64
 
 /* 纯被动发现：只发 PTR 查询，不碰任何设备端口。 */
 typedef struct {
     char     name[192];
     uint16_t type;
-    char     target[192];   /* PTR/SRV 目标；TXT 时是逗号拼接的 key=value */
+    char     target[192];   /* PTR/SRV 目标 */
     uint16_t port;
     uint32_t ip;
     uint8_t  has_ip;
+    uint8_t  txt[1024];     /* 原始 TXT 段（保留长度前缀，不破坏逗号值） */
+    uint16_t txt_len;
 } rr_t;
 
 static const char *kServices[] = {
@@ -92,6 +95,7 @@ static int parse_packet(const uint8_t *p, size_t len, rr_t *rr, int maxrr)
     int n = 0;
     int total = an + ns + ar;
     for (int i = 0; i < total && n < maxrr; i++) {
+        memset(&rr[n], 0, sizeof rr[n]);
         if (read_name(p, len, &off, rr[n].name, sizeof rr[n].name) != 0)
             break;
         if (off + 10 > len)
@@ -104,11 +108,6 @@ static int parse_packet(const uint8_t *p, size_t len, rr_t *rr, int maxrr)
             break;
 
         rr[n].type = type;
-        rr[n].port = 0;
-        rr[n].has_ip = 0;
-        rr[n].ip = 0;
-        rr[n].target[0] = '\0';
-
         if (type == 1 && rdlen == 4) {
             rr[n].ip = ((uint32_t)p[off] << 24) | ((uint32_t)p[off + 1] << 16) |
                        ((uint32_t)p[off + 2] << 8) | p[off + 3];
@@ -123,20 +122,8 @@ static int parse_packet(const uint8_t *p, size_t len, rr_t *rr, int maxrr)
                 read_name(p, len, &tmp, rr[n].target, sizeof rr[n].target);
             }
         } else if (type == 16) {
-            size_t o = off, end = off + rdlen, tl = 0;
-            while (o < end && tl + 1 < sizeof rr[n].target) {
-                uint8_t sl = p[o++];
-                if (o + sl > end)
-                    break;
-                if (tl)
-                    rr[n].target[tl++] = ',';
-                size_t room = sizeof rr[n].target - tl - 1;
-                size_t cp = sl < room ? sl : room;
-                memcpy(rr[n].target + tl, p + o, cp);
-                tl += cp;
-                o += sl;
-            }
-            rr[n].target[tl] = '\0';
+            rr[n].txt_len = rdlen < sizeof rr[n].txt ? rdlen : (uint16_t)(sizeof rr[n].txt - 1);
+            memcpy(rr[n].txt, p + off, rr[n].txt_len);
         }
         off += rdlen;
         n++;
@@ -148,7 +135,7 @@ static int build_query(uint8_t *buf, int unicast)
 {
     int nsvc = (int)(sizeof kServices / sizeof kServices[0]);
     memset(buf, 0, 12);
-    buf[5] = (uint8_t)nsvc; /* qdcount */
+    buf[5] = (uint8_t)nsvc;
 
     size_t off = 12;
     for (int i = 0; i < nsvc; i++) {
@@ -165,14 +152,13 @@ static int build_query(uint8_t *buf, int unicast)
         }
         buf[off++] = 0;
         buf[off++] = 0;
-        buf[off++] = 12;                    /* PTR */
-        buf[off++] = unicast ? 0x80 : 0x00; /* QU 位 -> 单播回包 */
+        buf[off++] = 12;
+        buf[off++] = unicast ? 0x80 : 0x00;
         buf[off++] = 1;
     }
     return (int)off;
 }
 
-/* "Example Printer._ipp._tcp.local" -> "Example Printer" */
 static void strip_service(const char *instance, char *out, size_t n)
 {
     size_t cut = strlen(instance);
@@ -189,36 +175,37 @@ static void strip_service(const char *instance, char *out, size_t n)
     out[cut] = '\0';
 }
 
-static void txt_get(const char *txt, const char *key, char *out, size_t n)
+/* TXT 里每个 key=value 是带长度前缀的一段；直接按原始记录解析，
+ * 不再先拼成逗号串，避免值里本来带逗号时被切错。 */
+static int txt_get(const uint8_t *txt, uint16_t len, const char *key,
+                   char *out, size_t n)
 {
     out[0] = '\0';
     size_t klen = strlen(key);
-    const char *p = txt;
-    while (p && *p) {
-        const char *end = strchr(p, ',');
-        size_t seg = end ? (size_t)(end - p) : strlen(p);
-        if (seg > klen && strncasecmp(p, key, klen) == 0 && p[klen] == '=') {
-            size_t vlen = seg - klen - 1;
+    size_t o = 0;
+    while (o < len) {
+        uint8_t sl = txt[o++];
+        if (o + sl > len)
+            break;
+        if (sl > klen && strncasecmp((const char *)txt + o, key, klen) == 0 &&
+            txt[o + klen] == '=') {
+            size_t vlen = sl - klen - 1;
             if (vlen >= n)
                 vlen = n - 1;
-            memcpy(out, p + klen + 1, vlen);
+            memcpy(out, txt + o + klen + 1, vlen);
             out[vlen] = '\0';
-            return;
+            return 0;
         }
-        p = end ? end + 1 : NULL;
+        o += sl;
     }
+    return -1;
 }
 
-void kp_mdns_collect(kp_discovered_device_t *list, int n, int listen_ms)
+static int collect_rr(int listen_ms, rr_t *rr, int maxrr)
 {
-    if (!list || n <= 0)
-        return;
-    if (listen_ms <= 0)
-        listen_ms = 1500;
-
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0)
-        return;
+        return 0;
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 #ifdef SO_REUSEPORT
@@ -233,11 +220,10 @@ void kp_mdns_collect(kp_discovered_device_t *list, int n, int listen_ms)
 
     int unicast = 0;
     if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0) {
-        /* 5353 被系统 mDNS 占用时，退到临时端口 + QU 单播回包。 */
         addr.sin_port = 0;
         if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0) {
             close(fd);
-            return;
+            return 0;
         }
         unicast = 1;
     }
@@ -262,9 +248,7 @@ void kp_mdns_collect(kp_discovered_device_t *list, int n, int listen_ms)
     inet_pton(AF_INET, MDNS_GROUP, &to.sin_addr);
     sendto(fd, q, (size_t)qlen, 0, (struct sockaddr *)&to, sizeof to);
 
-    static rr_t rr[MAX_RR];
     int nrr = 0;
-
     long long deadline = kp_now_ms() + listen_ms;
     uint8_t pkt[4096];
     for (;;) {
@@ -277,68 +261,173 @@ void kp_mdns_collect(kp_discovered_device_t *list, int n, int listen_ms)
         ssize_t r = recv(fd, pkt, sizeof pkt, 0);
         if (r <= 0)
             break;
-        nrr += parse_packet(pkt, (size_t)r, rr + nrr, MAX_RR - nrr);
-        if (nrr >= MAX_RR)
+        nrr += parse_packet(pkt, (size_t)r, rr + nrr, maxrr - nrr);
+        if (nrr >= maxrr)
             break;
     }
     close(fd);
+    return nrr;
+}
 
+static kp_discovered_device_t *find_or_add(kp_discovered_device_t *out, int *count,
+                                           int max, uint32_t ip)
+{
+    char ipbuf[46];
+    kp_ip4_format(ip, ipbuf, sizeof ipbuf);
+    for (int i = 0; i < *count; i++) {
+        if (!strcmp(out[i].ip, ipbuf))
+            return &out[i];
+    }
+    if (*count >= max)
+        return NULL;
+    kp_discovered_device_t *d = &out[(*count)++];
+    memset(d, 0, sizeof *d);
+    snprintf(d->ip, sizeof d->ip, "%s", ipbuf);
+    return d;
+}
+
+static int service_kind(const char *instance)
+{
+    if (strcasestr(instance, "._uscan._tcp"))
+        return 3;
+    if (strcasestr(instance, "._uscans._tcp"))
+        return 4;
+    if (strcasestr(instance, "._scantype._tcp"))
+        return 5;
+    if (strcasestr(instance, "._pdl-datastream._tcp"))
+        return 2;
+    if (strcasestr(instance, "._ipps._tcp"))
+        return 1;
+    if (strcasestr(instance, "._ipp._tcp"))
+        return 0;
+    return -1;
+}
+
+static void set_if_empty(char *dst, size_t n, const char *v)
+{
+    if (!dst[0] && v && *v)
+        snprintf(dst, n, "%s", v);
+}
+
+int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
+{
+    if (!out || max <= 0)
+        return 0;
+    if (listen_ms <= 0)
+        listen_ms = 1500;
+    memset(out, 0, sizeof(*out) * (size_t)max);
+
+    static rr_t rr[MAX_RR];
+    int nrr = collect_rr(listen_ms, rr, MAX_RR);
     if (nrr <= 0)
-        return;
+        return 0;
 
-    for (int i = 0; i < n; i++) {
-        if (!list[i].open_ports)
+    int count = 0;
+    for (int r = 0; r < nrr; r++) {
+        if (rr[r].type != 33 || !rr[r].name[0] || !rr[r].target[0])
             continue;
+        int kind = service_kind(rr[r].name);
+        if (kind < 0)
+            continue;
+
         uint32_t ip = 0;
-        if (kp_ip4_parse(list[i].ip, &ip) != 0)
-            continue;
-
-        char host[192] = "";
-        for (int r = 0; r < nrr; r++) {
-            if (rr[r].has_ip && rr[r].ip == ip && rr[r].name[0]) {
-                snprintf(host, sizeof host, "%s", rr[r].name);
+        int have_ip = 0;
+        for (int a = 0; a < nrr; a++) {
+            if (rr[a].type == 1 && rr[a].has_ip &&
+                strcasecmp(rr[a].name, rr[r].target) == 0) {
+                ip = rr[a].ip;
+                have_ip = 1;
                 break;
             }
         }
-        if (!host[0])
+        if (!have_ip)
             continue;
 
-        char best_name[192] = "";
-        for (int r = 0; r < nrr; r++) {
-            if (rr[r].type != 33 || strcasecmp(rr[r].target, host) != 0)
-                continue;
-            const char *inst = rr[r].name;
+        kp_discovered_device_t *d = find_or_add(out, &count, max, ip);
+        if (!d)
+            break;
 
-            for (int t = 0; t < nrr; t++) {
-                if (rr[t].type != 16 || strcasecmp(rr[t].name, inst) != 0)
-                    continue;
-                char v[128];
-                txt_get(rr[t].target, "pdl", v, sizeof v);
-                if (v[0] && !list[i].mdns_pdl[0])
-                    snprintf(list[i].mdns_pdl, sizeof list[i].mdns_pdl, "%s", v);
-                txt_get(rr[t].target, "ty", v, sizeof v);
-                if (v[0] && !list[i].mdns_ty[0])
-                    snprintf(list[i].mdns_ty, sizeof list[i].mdns_ty, "%s", v);
-                txt_get(rr[t].target, "UUID", v, sizeof v);
-                if (v[0] && !list[i].uuid[0])
-                    snprintf(list[i].uuid, sizeof list[i].uuid, "%s", v);
-            }
-
-            for (int t = 0; t < nrr; t++) {
-                if (rr[t].type != 12 || strcasecmp(rr[t].target, inst) != 0)
-                    continue;
-                if (strcasestr(rr[t].name, "_uscan._tcp"))
-                    list[i].scan_protocols |= KP_SCAN_ESCL;
-                else if (strcasestr(rr[t].name, "_uscans._tcp"))
-                    list[i].scan_protocols |= KP_SCAN_ESCL_TLS;
-                else if (strcasestr(rr[t].name, "_scantype._tcp"))
-                    list[i].scan_protocols |= KP_SCAN_WSD;
-                else if (strcasestr(rr[t].name, "_ipp._tcp") && !best_name[0])
-                    strip_service(inst, best_name, sizeof best_name);
-            }
+        int port = rr[r].port;
+        if (kind == 0 || kind == 1) {
+            if (port == 631 || port == 0)
+                d->open_ports |= KP_PORT_IPP_631;
+        } else if (kind == 2) {
+            if (port == 9100 || port == 0)
+                d->open_ports |= KP_PORT_RAW_9100;
+        } else if (kind == 3) {
+            d->scan_protocols |= KP_SCAN_ESCL;
+            d->open_ports |= KP_PORT_HTTP;
+        } else if (kind == 4) {
+            d->scan_protocols |= KP_SCAN_ESCL_TLS;
+            d->open_ports |= KP_PORT_HTTP;
+        } else if (kind == 5) {
+            d->scan_protocols |= KP_SCAN_WSD;
+            d->open_ports |= KP_PORT_HTTP;
         }
 
-        if (!list[i].name[0] && best_name[0])
-            snprintf(list[i].name, sizeof list[i].name, "%s", best_name);
+        char instance_name[128] = "";
+        if ((kind == 0 || kind == 1 || kind == 2) && !instance_name[0])
+            strip_service(rr[r].name, instance_name, sizeof instance_name);
+        if (instance_name[0])
+            set_if_empty(d->name, sizeof d->name, instance_name);
+
+        for (int t = 0; t < nrr; t++) {
+            if (rr[t].type != 16 || strcasecmp(rr[t].name, rr[r].name) != 0)
+                continue;
+            char v[192];
+            if (txt_get(rr[t].txt, rr[t].txt_len, "pdl", v, sizeof v) == 0)
+                set_if_empty(d->mdns_pdl, sizeof d->mdns_pdl, v);
+            if (txt_get(rr[t].txt, rr[t].txt_len, "ty", v, sizeof v) == 0)
+                set_if_empty(d->mdns_ty, sizeof d->mdns_ty, v);
+            if (txt_get(rr[t].txt, rr[t].txt_len, "UUID", v, sizeof v) == 0)
+                set_if_empty(d->uuid, sizeof d->uuid, v);
+            if (txt_get(rr[t].txt, rr[t].txt_len, "rp", v, sizeof v) == 0)
+                set_if_empty(d->mdns_rp, sizeof d->mdns_rp, v);
+            if (txt_get(rr[t].txt, rr[t].txt_len, "note", v, sizeof v) == 0)
+                set_if_empty(d->mdns_note, sizeof d->mdns_note, v);
+            if (txt_get(rr[t].txt, rr[t].txt_len, "product", v, sizeof v) == 0)
+                set_if_empty(d->mdns_product, sizeof d->mdns_product, v);
+            if (txt_get(rr[t].txt, rr[t].txt_len, "adminurl", v, sizeof v) == 0)
+                set_if_empty(d->mdns_adminurl, sizeof d->mdns_adminurl, v);
+        }
+        if (d->name[0] == '\0' && d->mdns_product[0])
+            snprintf(d->name, sizeof d->name, "%s", d->mdns_product);
     }
+    return count;
+}
+
+static void merge_fields(kp_discovered_device_t *dst,
+                         const kp_discovered_device_t *src)
+{
+    set_if_empty(dst->name, sizeof dst->name, src->name);
+    set_if_empty(dst->uuid, sizeof dst->uuid, src->uuid);
+    set_if_empty(dst->mdns_pdl, sizeof dst->mdns_pdl, src->mdns_pdl);
+    set_if_empty(dst->mdns_ty, sizeof dst->mdns_ty, src->mdns_ty);
+    set_if_empty(dst->mdns_rp, sizeof dst->mdns_rp, src->mdns_rp);
+    set_if_empty(dst->mdns_note, sizeof dst->mdns_note, src->mdns_note);
+    set_if_empty(dst->mdns_product, sizeof dst->mdns_product, src->mdns_product);
+    set_if_empty(dst->mdns_adminurl, sizeof dst->mdns_adminurl, src->mdns_adminurl);
+    dst->open_ports |= src->open_ports;
+    dst->scan_protocols |= src->scan_protocols;
+}
+
+void kp_mdns_collect(kp_discovered_device_t *list, int n, int listen_ms)
+{
+    if (!list || n <= 0)
+        return;
+    kp_discovered_device_t *found = calloc(MAX_MDNS_DEV, sizeof *found);
+    if (!found)
+        return;
+    int nf = kp_mdns_discover(found, MAX_MDNS_DEV, listen_ms);
+    for (int i = 0; i < n; i++) {
+        if (!list[i].ip[0])
+            continue;
+        for (int f = 0; f < nf; f++) {
+            if (!strcmp(list[i].ip, found[f].ip)) {
+                merge_fields(&list[i], &found[f]);
+                break;
+            }
+        }
+    }
+    free(found);
 }
