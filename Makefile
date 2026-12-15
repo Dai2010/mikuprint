@@ -30,6 +30,7 @@ WPRINT_CXX_SRC := $(wildcard $(WPRINT_DIR)/plugins/*.cpp) \
 WPRINT_OBJ := $(patsubst $(WPRINT_DIR)/%.c,build/wprint/%.o,$(WPRINT_C_SRC)) \
 	$(patsubst $(WPRINT_DIR)/%.cpp,build/wprint/%.o,$(WPRINT_CXX_SRC))
 WPRINT_CFLAGS := -std=gnu11 -O2 -g0 -fPIC -D_GNU_SOURCE -DINCLUDE_PDF=1 -pthread \
+	-Dstrlcpy=kp_wprint_strlcpy \
 	-Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-format \
 	-Wno-missing-braces -Wno-deprecated-declarations \
 	-I$(WPRINT_DIR) -I$(WPRINT_DIR)/include -I$(WPRINT_DIR)/ipphelper \

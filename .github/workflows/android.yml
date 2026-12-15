@@ -100,6 +100,7 @@ jobs:
               -Icore/third_party/mupdf/thirdparty/libjpeg \
               -Icore/third_party/mupdf/scripts/libjpeg"
             WPRINT_CF="-O2 -g0 -fPIC -D_GNU_SOURCE -DINCLUDE_PDF=1 -pthread \
+              -Dstrlcpy=kp_wprint_strlcpy \
               -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers \
               -Wno-format -Wno-missing-braces -Wno-deprecated-declarations $WPRINT_INC"
             for f in core/third_party/wprint/*.c \

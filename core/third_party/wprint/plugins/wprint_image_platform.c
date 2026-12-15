@@ -17,6 +17,7 @@
  */
 
 #include <string.h>
+#include <strings.h>
 #include "wprint_image.h"
 #include "wprint_mupdf.h"
 

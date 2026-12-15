@@ -31,6 +31,7 @@
 #endif
 
 #include <pthread.h>
+#include <signal.h>
 #include <semaphore.h>
 #include <string.h>
 

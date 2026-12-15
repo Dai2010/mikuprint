@@ -29,6 +29,8 @@
 #endif
 
 #include <pthread.h>
+#include <signal.h>
+#include <strings.h>
 
 #include <semaphore.h>
 #include <printer_capabilities_types.h>
