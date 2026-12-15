@@ -1,7 +1,7 @@
 name: mikuprint
 description: LAN printer discovery and printing for Android and Linux.
 publish_to: "none"
-version: 0.1.13+13
+version: 0.2.0+14
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -25,3 +25,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icons/
+    - assets/licenses/

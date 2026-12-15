@@ -198,15 +198,61 @@ class _HomePageState extends State<HomePage> {
                         child: const Text('查看日志'),
                       ),
                     ),
-                  Text(
-                    'mikuprint $kAppVersion · GPL-3.0',
-                    style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'mikuprint $kAppVersion · GPL-3.0',
+                          style: const TextStyle(
+                              fontSize: 12, color: MikuColors.textSecondary),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => _openNotices(ctx),
+                        child: const Text('第三方许可'),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
           );
         },
+      ),
+    );
+  }
+
+  /// 查看内嵌的第三方声明与主要许可证全文。
+  Future<void> _openNotices(BuildContext parent) async {
+    String text;
+    try {
+      text = await rootBundle
+          .loadString('assets/licenses/THIRD_PARTY_NOTICES.md');
+    } catch (_) {
+      text = '未能读取第三方声明';
+    }
+    if (!parent.mounted) return;
+    await showDialog<void>(
+      context: parent,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MikuColors.card,
+        title: const Text('第三方许可', style: TextStyle(fontSize: 16)),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 360,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              text,
+              style: const TextStyle(fontSize: 11, height: 1.4),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
       ),
     );
   }

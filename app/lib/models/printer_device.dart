@@ -21,6 +21,10 @@ class DiscoveredDevice {
   final String mdnsTy;
   final bool isCups;
   final int scanProtocols;
+  final String mdnsRp;
+  final String mdnsNote;
+  final String mdnsProduct;
+  final String mdnsAdminurl;
 
   const DiscoveredDevice({
     required this.ip,
@@ -31,6 +35,10 @@ class DiscoveredDevice {
     this.mdnsTy = '',
     this.isCups = false,
     this.scanProtocols = 0,
+    this.mdnsRp = '',
+    this.mdnsNote = '',
+    this.mdnsProduct = '',
+    this.mdnsAdminurl = '',
   });
 
   /// 有扫描单元才在列表里挂「扫描」标记。
@@ -70,6 +78,23 @@ class PrinterProfile {
   final int scanProtocols;
   final int state;
   final String stateMessage;
+  final String mediaDefault;
+  final List<String> mediaSizes;
+  final List<String> mediaTypes;
+  final List<String> mediaTrays;
+  final List<String> colorModes;
+  final List<String> sides;
+  final List<int> resolutions;
+  final List<int> printQualities;
+  final int maxCopies;
+  final bool borderless;
+  final bool canPrintPdf;
+  final bool canPrintPclm;
+  final bool canPrintPwg;
+  final bool canPrintUrf;
+  final bool canPrintPcl5;
+  final bool canPrintPcl6;
+  final bool canPrintPs;
   bool online;
 
   PrinterProfile({
@@ -88,6 +113,23 @@ class PrinterProfile {
     this.scanProtocols = 0,
     this.state = 0,
     this.stateMessage = '',
+    this.mediaDefault = '',
+    this.mediaSizes = const [],
+    this.mediaTypes = const [],
+    this.mediaTrays = const [],
+    this.colorModes = const [],
+    this.sides = const [],
+    this.resolutions = const [],
+    this.printQualities = const [],
+    this.maxCopies = 0,
+    this.borderless = false,
+    this.canPrintPdf = false,
+    this.canPrintPclm = false,
+    this.canPrintPwg = false,
+    this.canPrintUrf = false,
+    this.canPrintPcl5 = false,
+    this.canPrintPcl6 = false,
+    this.canPrintPs = false,
     this.online = true,
   });
 
@@ -161,10 +203,32 @@ Map<String, Object?> profileToJson(PrinterProfile p) => {
       'scanProtocols': p.scanProtocols,
       'state': p.state,
       'stateMessage': p.stateMessage,
+      'mediaDefault': p.mediaDefault,
+      'mediaSizes': p.mediaSizes,
+      'mediaTypes': p.mediaTypes,
+      'mediaTrays': p.mediaTrays,
+      'colorModes': p.colorModes,
+      'sides': p.sides,
+      'resolutions': p.resolutions,
+      'printQualities': p.printQualities,
+      'maxCopies': p.maxCopies,
+      'borderless': p.borderless,
+      'canPrintPdf': p.canPrintPdf,
+      'canPrintPclm': p.canPrintPclm,
+      'canPrintPwg': p.canPrintPwg,
+      'canPrintUrf': p.canPrintUrf,
+      'canPrintPcl5': p.canPrintPcl5,
+      'canPrintPcl6': p.canPrintPcl6,
+      'canPrintPs': p.canPrintPs,
     };
 
 PrinterProfile profileFromJson(Map<String, Object?> j) {
   int asInt(Object? v, [int d = 0]) => v is num ? v.toInt() : d;
+  bool asBool(Object? v) => v == true;
+  List<String> strList(Object? v) =>
+      ((v as List?) ?? const []).whereType<String>().toList();
+  List<int> intList(Object? v) =>
+      ((v as List?) ?? const []).whereType<num>().map((e) => e.toInt()).toList();
   return PrinterProfile(
     ip: (j['ip'] as String?) ?? '',
     rawName: (j['rawName'] as String?) ?? '',
@@ -179,6 +243,23 @@ PrinterProfile profileFromJson(Map<String, Object?> j) {
     scanProtocols: asInt(j['scanProtocols']),
     state: asInt(j['state']),
     stateMessage: (j['stateMessage'] as String?) ?? '',
+    mediaDefault: (j['mediaDefault'] as String?) ?? '',
+    mediaSizes: strList(j['mediaSizes']),
+    mediaTypes: strList(j['mediaTypes']),
+    mediaTrays: strList(j['mediaTrays']),
+    colorModes: strList(j['colorModes']),
+    sides: strList(j['sides']),
+    resolutions: intList(j['resolutions']),
+    printQualities: intList(j['printQualities']),
+    maxCopies: asInt(j['maxCopies']),
+    borderless: asBool(j['borderless']),
+    canPrintPdf: asBool(j['canPrintPdf']),
+    canPrintPclm: asBool(j['canPrintPclm']),
+    canPrintPwg: asBool(j['canPrintPwg']),
+    canPrintUrf: asBool(j['canPrintUrf']),
+    canPrintPcl5: asBool(j['canPrintPcl5']),
+    canPrintPcl6: asBool(j['canPrintPcl6']),
+    canPrintPs: asBool(j['canPrintPs']),
   );
 }
 

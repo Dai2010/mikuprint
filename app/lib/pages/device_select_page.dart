@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
@@ -29,6 +30,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
   String? _error;
   bool _failed = false;
   List<ProbeStep> _steps = const [];
+  int _scanFound = 0;
 
   /// 扫描上限：两分钟后判超时，避免无网段时一直转圈。
   static const _scanBudget = Duration(minutes: 2);
@@ -45,6 +47,8 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       _error = null;
       _failed = false;
       _phase = _Phase.scanning;
+      _scanFound = 0;
+      _found.clear();
     });
 
     final guard = await NetworkGuard.checkLanScanAllowed();
@@ -62,7 +66,20 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       if (_core == null) {
         throw StateError('核心库未加载');
       }
-      result = await MikuPrintCore.scanInBackground().timeout(_scanBudget);
+      result = await MikuPrintCore.scanInBackground(
+        onFound: (d) {
+          if (!mounted || d.isCups) return;
+          setState(() {
+            _scanFound++;
+            final i = _found.indexWhere((e) => e.ip == d.ip);
+            if (i >= 0) {
+              _found[i] = _combineDevice(_found[i], d);
+            } else {
+              _found.add(d);
+            }
+          });
+        },
+      ).timeout(_scanBudget);
     } on TimeoutException {
       if (!mounted) return;
       setState(() {
@@ -196,8 +213,85 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       stateMessage: (ipp?.stateMessage.isNotEmpty ?? false)
           ? ipp!.stateMessage
           : (raw?.stateMessage ?? ''),
+      mediaDefault: ipp?.mediaDefault ?? '',
+      mediaSizes: ipp?.mediaSizes ?? const [],
+      mediaTypes: ipp?.mediaTypes ?? const [],
+      mediaTrays: ipp?.mediaTrays ?? const [],
+      colorModes: ipp?.colorModes ?? const [],
+      sides: ipp?.sides ?? const [],
+      resolutions: ipp?.resolutions ?? const [],
+      printQualities: ipp?.printQualities ?? const [],
+      maxCopies: ipp?.maxCopies ?? 0,
+      borderless: ipp?.borderless ?? false,
+      canPrintPdf: ipp?.canPrintPdf ?? false,
+      canPrintPclm: ipp?.canPrintPclm ?? false,
+      canPrintPwg: ipp?.canPrintPwg ?? false,
+      canPrintUrf: ipp?.canPrintUrf ?? false,
+      canPrintPcl5: ipp?.canPrintPcl5 ?? false,
+      canPrintPcl6: ipp?.canPrintPcl6 ?? false,
+      canPrintPs: ipp?.canPrintPs ?? false,
     );
 
+    setState(() => _phase = _Phase.idle);
+    await _showProfileSheet(profile, caps);
+  }
+
+  Future<void> _manualIp() async {
+    final controller = TextEditingController();
+    final ip = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('手动输入 IP'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.url,
+          decoration: const InputDecoration(hintText: '192.168.1.100'),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            child: const Text('探测'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (!mounted || ip == null || ip.isEmpty) return;
+    final addr = InternetAddress.tryParse(ip);
+    if (addr == null || addr.type != InternetAddressType.IPv4) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请输入 IPv4 地址')));
+      return;
+    }
+
+    setState(() {
+      _phase = _Phase.probing;
+      _steps = [
+        ProbeStep('连接 $ip', status: StepStatus.running),
+        const ProbeStep('汇总能力与格式', status: StepStatus.pending),
+      ];
+    });
+    final profile = await MikuPrintCore.probeAddressInBackground(ip);
+    if (!mounted) return;
+    if (profile == null) {
+      setState(() => _phase = _Phase.idle);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('无法连接 $ip')));
+      return;
+    }
+    _setStep(0, StepStatus.done, note: profile.rawName);
+    ScannerCaps? caps;
+    if (profile.hasScanner) {
+      caps = await MikuPrintCore.scannerCapsInBackground(ip);
+    }
+    if (!mounted) return;
+    _setStep(1, StepStatus.done);
     setState(() => _phase = _Phase.idle);
     await _showProfileSheet(profile, caps);
   }
@@ -274,6 +368,12 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
                   onTap: _scan,
                   enabled: _phase == _Phase.idle,
                 ),
+                ListTile(
+                  leading: const Icon(Icons.edit_location_alt_outlined),
+                  title: const Text('手动输入 IP'),
+                  onTap: _manualIp,
+                  enabled: _phase == _Phase.idle,
+                ),
               ],
             ),
           if (_phase == _Phase.scanning)
@@ -289,7 +389,9 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
                   const SizedBox(height: 18),
                   const CircularProgressIndicator(color: MikuColors.primary),
                   const SizedBox(height: 14),
-                  const Text('正在扫描局域网…'),
+                  Text(_scanFound > 0
+                      ? '正在扫描局域网… 已发现 $_scanFound 台'
+                      : '正在扫描局域网…'),
                 ],
               ),
             ),
@@ -308,32 +410,52 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     );
   }
 
-  /// 已注册的设备与本次扫到的设备按 IP 去重，同一台机器多端口只出现一次。
+  DiscoveredDevice _combineDevice(DiscoveredDevice a, DiscoveredDevice b) {
+    return DiscoveredDevice(
+      ip: b.ip.isNotEmpty ? b.ip : a.ip,
+      rawName: b.rawName.isNotEmpty ? b.rawName : a.rawName,
+      uuid: b.uuid.isNotEmpty ? b.uuid : a.uuid,
+      openPorts: a.openPorts | b.openPorts,
+      mdnsPdl: b.mdnsPdl.isNotEmpty ? b.mdnsPdl : a.mdnsPdl,
+      mdnsTy: b.mdnsTy.isNotEmpty ? b.mdnsTy : a.mdnsTy,
+      isCups: a.isCups || b.isCups,
+      scanProtocols: a.scanProtocols | b.scanProtocols,
+      mdnsRp: b.mdnsRp.isNotEmpty ? b.mdnsRp : a.mdnsRp,
+      mdnsNote: b.mdnsNote.isNotEmpty ? b.mdnsNote : a.mdnsNote,
+      mdnsProduct: b.mdnsProduct.isNotEmpty ? b.mdnsProduct : a.mdnsProduct,
+      mdnsAdminurl: b.mdnsAdminurl.isNotEmpty ? b.mdnsAdminurl : a.mdnsAdminurl,
+    );
+  }
+
+  /// 已注册的设备与本次扫到的设备按 IP + UUID 去重。
   List<DiscoveredDevice> _mergeList() {
-    final map = <String, DiscoveredDevice>{};
+    final merged = <DiscoveredDevice>[];
+    void add(DiscoveredDevice d) {
+      final idx = merged.indexWhere((e) =>
+          (d.ip.isNotEmpty && e.ip == d.ip) ||
+          (d.uuid.isNotEmpty &&
+              e.uuid.isNotEmpty &&
+              e.uuid.toLowerCase() == d.uuid.toLowerCase()));
+      if (idx < 0) {
+        merged.add(d);
+      } else {
+        merged[idx] = _combineDevice(merged[idx], d);
+      }
+    }
+
     for (final p in _profiles) {
-      map[p.ip] = DiscoveredDevice(
+      add(DiscoveredDevice(
         ip: p.ip,
         rawName: p.rawName,
         uuid: p.uuid,
         openPorts: p.openPorts,
         scanProtocols: p.scanProtocols,
-      );
+      ));
     }
     for (final d in _found) {
-      final old = map[d.ip];
-      map[d.ip] = old == null
-          ? d
-          : DiscoveredDevice(
-              ip: d.ip,
-              rawName: d.rawName.isNotEmpty ? d.rawName : old.rawName,
-              uuid: d.uuid.isNotEmpty ? d.uuid : old.uuid,
-              openPorts: d.openPorts | old.openPorts,
-              mdnsPdl: d.mdnsPdl.isNotEmpty ? d.mdnsPdl : old.mdnsPdl,
-              scanProtocols: d.scanProtocols | old.scanProtocols,
-            );
+      add(d);
     }
-    return map.values.toList();
+    return merged;
   }
 
   PrinterProfile? _profileOf(String ip) {
@@ -642,6 +764,12 @@ class _ProfileSheet extends StatelessWidget {
             _Row(label: '协议', value: profile.protocolLabel),
             _Row(label: '首选通道', value: profile.preferredLabel),
             _Row(label: '支持格式', value: profile.formatLabel),
+            if (profile.mediaSizes.isNotEmpty)
+              _Row(label: '纸张', value: profile.mediaSizes.take(4).join(' / ')),
+            if (profile.resolutions.isNotEmpty)
+              _Row(
+                  label: '分辨率',
+                  value: '${profile.resolutions.join(' / ')} dpi'),
             _Row(label: '双面', value: profile.duplexLabel),
             _Row(label: '色彩', value: profile.colorLabel),
             if (profile.hasScanner) _Row(label: '扫描', value: _scannerLabel),
