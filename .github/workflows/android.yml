@@ -66,8 +66,8 @@ jobs:
 
       - name: Build core (embedded libcups + MuPDF)
         env:
-          # 后续加 armeabi-v7a / x86 / x86_64 只需改这里
-          ANDROID_ABIS: arm64-v8a
+          # 四个 ABI 的 core 都编；Flutter APK 发布目标见 Build APK。
+          ANDROID_ABIS: arm64-v8a armeabi-v7a x86 x86_64
         run: |
           set -eux
           NDK=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* | sort -V | tail -1)
@@ -98,7 +98,8 @@ jobs:
               -Icore/third_party/cups -Icore/third_party/cups/cups \
               -Icore/third_party/mupdf/include \
               -Icore/third_party/mupdf/thirdparty/libjpeg \
-              -Icore/third_party/mupdf/scripts/libjpeg"
+              -Icore/third_party/mupdf/scripts/libjpeg \
+              -Icore/third_party/mupdf/source/fitz"
             WPRINT_CF="-O2 -g0 -fPIC -D_GNU_SOURCE -DINCLUDE_PDF=1 -pthread \
               -Dstrlcpy=kp_wprint_strlcpy \
               -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers \
@@ -114,19 +115,26 @@ jobs:
               "$CLANGXX" -std=gnu++11 -fno-exceptions -fno-rtti $WPRINT_CF \
                 -c "$f" -o "$WPRINT_OUT/$(basename "${f%.cpp}").o"
             done
-            mkdir -p "app/android/app/src/main/jniLibs/$ABI"
+            mkdir -p "build/jniLibs/$ABI"
             "$CLANG" -shared -fPIC -O2 -g0 -std=gnu11 -pthread -D_GNU_SOURCE \
               -D_CUPS_SOURCE \
-              -Icore/include -Icore/src \
-              -Icore/third_party/cups -Icore/third_party/cups/cups \
-              -Icore/third_party/mupdf/include \
-              -o "app/android/app/src/main/jniLibs/$ABI/libmikuprint.so" \
+              -Icore/include -Icore/src $WPRINT_INC \
+              -o "build/jniLibs/$ABI/libmikuprint.so" \
               core/src/*.c core/third_party/cups/cups/*.c \
               "$WPRINT_OUT"/*.o \
               "$MUPDF_OUT/libmupdf.a" "$MUPDF_OUT/libmupdf-third.a" \
               -lm -llog
+            ls -lh "build/jniLibs/$ABI/"
+          done
+          # Flutter release 引擎只有 arm/arm64/x64；x86 只保留 core 编译产物，
+          # 不放进 jniLibs，避免 APK 出现只有半个引擎的假 ABI。
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p "app/android/app/src/main/jniLibs/$ABI"
+            cp "build/jniLibs/$ABI/libmikuprint.so" \
+               "app/android/app/src/main/jniLibs/$ABI/libmikuprint.so"
             ls -lh "app/android/app/src/main/jniLibs/$ABI/"
           done
+          test -f build/jniLibs/x86/libmikuprint.so
 
       # Maven Central 对 CI 出口常常 429，换镜像再拉依赖。
       # 只改 settings 层的仓库，项目级仓库会被 PREFER_SETTINGS 拒绝。
@@ -178,7 +186,25 @@ jobs:
           GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000 -Dorg.gradle.daemon=false"
         run: |
           flutter pub get
-          flutter build apk --release --target-platform android-arm64
+          # Flutter 桌面/移动 release 引擎覆盖 arm、arm64、x64；x86 core 仍在上方编译供独立验证。
+          flutter build apk --release \
+            --target-platform android-arm,android-arm64,android-x64
+
+      - name: Verify APK ABIs
+        run: |
+          set -eux
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          unzip -l "$APK" | awk '{print $4}' | grep '^lib/' | sort > /tmp/apk_libs.txt
+          cat /tmp/apk_libs.txt
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            grep -qx "lib/$abi/libmikuprint.so" /tmp/apk_libs.txt
+            grep -qx "lib/$abi/libflutter.so" /tmp/apk_libs.txt
+          done
+          # 每个随包 ABI 必须同时有 Flutter 引擎与我们的 core，杜绝半套 ABI。
+          for abi in $(cut -d/ -f2 /tmp/apk_libs.txt | sort -u); do
+            grep -qx "lib/$abi/libflutter.so" /tmp/apk_libs.txt
+            grep -qx "lib/$abi/libmikuprint.so" /tmp/apk_libs.txt
+          done
 
       - name: Prepare keystore
         id: ks
@@ -215,10 +241,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          OUT="mikuprint-${TAG}-arm64-v8a.apk"
+          OUT="mikuprint-${TAG}-multi-abi.apk"
           cp mikuprint-signed.apk "$OUT"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --title "mikuprint $TAG" --notes "Android arm64-v8a，已用发布密钥签名。" || true
+            --title "mikuprint $TAG" \
+            --notes "Android arm64-v8a / armeabi-v7a / x86_64，已用发布密钥签名。内嵌 libcups、AOSP 原生打印层、MuPDF；第三方声明见 assets/licenses/THIRD_PARTY_NOTICES.md，完整对应源码见本仓库同 tag。" || true
           gh release upload "$TAG" "$OUT" --repo "$GITHUB_REPOSITORY" --clobber
 
       - uses: actions/upload-artifact@v4
@@ -259,8 +286,18 @@ jobs:
       - name: Build core
         run: make -j"$(nproc)"
 
+      - name: Core link audit
+        run: |
+          set -eux
+          ldd build/libmikuprint.so
+          ldd build/kpcli
+          ! ldd build/libmikuprint.so | grep -Ei 'libcups|libmupdf'
+          ! ldd build/kpcli | grep -Ei 'libcups|libmupdf'
+
       - name: Test core (offline)
-        run: python3 tests/test_pdf.py build/kpcli
+        run: |
+          python3 tests/test_pdf.py build/kpcli
+          python3 tests/test_core.py build/kpcli
 
       - name: Build Linux bundle
         working-directory: app
@@ -278,10 +315,29 @@ jobs:
 
           mkdir -p "$ROOT/usr/lib/mikuprint" "$ROOT/usr/bin" \
                    "$ROOT/usr/share/applications" \
-                   "$ROOT/usr/share/icons/hicolor/512x512/apps"
+                   "$ROOT/usr/share/icons/hicolor/512x512/apps" \
+                   "$ROOT/usr/share/doc/mikuprint/licenses"
 
           cp -a app/build/linux/x64/release/bundle/. "$ROOT/usr/lib/mikuprint/"
           install -m 755 build/libmikuprint.so "$ROOT/usr/lib/mikuprint/libmikuprint.so"
+
+          install -m 644 LICENSE THIRD_PARTY_NOTICES.md "$ROOT/usr/share/doc/mikuprint/"
+          install -m 644 core/third_party/cups/LICENSE \
+            "$ROOT/usr/share/doc/mikuprint/licenses/CUPS-Apache-2.0.txt"
+          install -m 644 core/third_party/wprint/LICENSE \
+            "$ROOT/usr/share/doc/mikuprint/licenses/wprint-Apache-2.0.txt"
+          install -m 644 core/third_party/mupdf/COPYING \
+            "$ROOT/usr/share/doc/mikuprint/licenses/MuPDF-AGPL-3.0.txt"
+          install -m 644 core/third_party/mupdf/thirdparty/freetype/LICENSE.TXT \
+            "$ROOT/usr/share/doc/mikuprint/licenses/FreeType-LICENSE.TXT"
+          install -m 644 core/third_party/mupdf/thirdparty/lcms2/LICENSE \
+            "$ROOT/usr/share/doc/mikuprint/licenses/lcms2-LICENSE.txt"
+          install -m 644 core/third_party/mupdf/thirdparty/zlib/LICENSE \
+            "$ROOT/usr/share/doc/mikuprint/licenses/zlib-LICENSE.txt"
+          install -m 644 core/third_party/mupdf/thirdparty/jbig2dec/COPYING \
+            "$ROOT/usr/share/doc/mikuprint/licenses/jbig2dec-COPYING.txt"
+          install -m 644 core/third_party/mupdf/thirdparty/openjpeg/LICENSE \
+            "$ROOT/usr/share/doc/mikuprint/licenses/openjpeg-LICENSE.txt"
 
           # FFI 按裸 soname 去 dlopen，用 wrapper 把库目录塞进搜索路径。
           cat > "$ROOT/usr/bin/mikuprint" <<'EOF'
@@ -318,7 +374,7 @@ jobs:
           Section: utils
           Priority: optional
           Depends: libc6, libgtk-3-0 | libgtk-3-0t64, libglib2.0-0, libstdc++6, liblzma5, libssl3 | libssl3t64
-          Description: LAN printer discovery and printing without CUPS
+          Description: Self-contained LAN printer discovery and printing
           EOF
           dpkg-deb --root-owner-group -Zxz --build dist/deb \
             "dist/mikuprint_${VERSION}_amd64.deb"
@@ -332,16 +388,17 @@ jobs:
           Name:      mikuprint
           Version:   $VERSION
           Release:   1%{?dist}
-          Summary:   LAN printer discovery and printing without CUPS
-          License:   GPL-3.0-or-later
+          Summary:   Self-contained LAN printer discovery and printing
+          License:   GPL-3.0-or-later AND AGPL-3.0-only AND Apache-2.0
           URL:       https://github.com/Dai2010/mikuprint
           BuildArch: x86_64
           Requires:  gtk3, glib2, libstdc++, openssl-libs, xz-libs
 
           %description
-          Finds IPP and Raw-9100 printers on the local network, reads what each
-          one declares and encodes to suit it (URF, PWG Raster, PCLm, PDF, PCL).
-          Also scans over eSCL.
+          Finds IPP and Raw-9100 printers on the local network, reads capability
+          attributes and encodes jobs in-core (URF, PWG Raster, PCLm, PCL, PDF).
+          Embeds libcups, the AOSP native print layer and MuPDF; no system CUPS
+          service or driver is required. Also scans over eSCL.
 
           %install
           rm -rf %{buildroot}
@@ -353,6 +410,7 @@ jobs:
           /usr/lib/mikuprint
           /usr/share/applications/mikuprint.desktop
           /usr/share/icons/hicolor/512x512/apps/mikuprint.png
+          /usr/share/doc/mikuprint
 
           %changelog
           EOF
@@ -369,13 +427,13 @@ jobs:
           {
             echo "pkgname = mikuprint"
             echo "pkgver = ${VERSION}-1"
-            echo "pkgdesc = LAN printer discovery and printing without CUPS"
+            echo "pkgdesc = Self-contained LAN printer discovery and printing"
             echo "url = https://github.com/Dai2010/mikuprint"
             echo "builddate = $(date +%s)"
             echo "packager = Dai2010"
             echo "size = $(du -sb usr | cut -f1)"
             echo "arch = x86_64"
-            echo "license = GPL-3.0-or-later"
+            echo "license = GPL-3.0-or-later AND AGPL-3.0-only AND Apache-2.0"
             echo "depend = gtk3"
             echo "depend = glib2"
             echo "depend = gcc-libs"
@@ -405,7 +463,8 @@ jobs:
           ls -l "$DEB" "$RPM" "$ARC"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "mikuprint $TAG" --notes "Linux amd64 桌面端（deb / rpm / Arch）与 Android arm64-v8a。"
+              --title "mikuprint $TAG" \
+              --notes "Linux amd64 桌面端（deb / rpm / Arch）与 Android multi-ABI（arm64-v8a / armeabi-v7a / x86_64）。内嵌 libcups、AOSP 原生打印层、MuPDF；第三方声明随包附带，完整对应源码见本仓库同 tag。"
           gh release upload "$TAG" "$DEB" "$RPM" "$ARC" \
             --repo "$GITHUB_REPOSITORY" --clobber
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \

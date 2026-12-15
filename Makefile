@@ -36,7 +36,8 @@ WPRINT_CFLAGS := -std=gnu11 -O2 -g0 -fPIC -D_GNU_SOURCE -DINCLUDE_PDF=1 -pthread
 	-I$(WPRINT_DIR) -I$(WPRINT_DIR)/include -I$(WPRINT_DIR)/ipphelper \
 	-I$(WPRINT_DIR)/plugins -I$(WPRINT_DIR)/plugins/genPCLm/inc \
 	-I$(CUPS_DIR) -I$(CUPS_DIR)/cups -I$(MUPDF_DIR)/include \
-	-I$(MUPDF_DIR)/thirdparty/libjpeg -I$(MUPDF_DIR)/scripts/libjpeg -Icore/include
+	-I$(MUPDF_DIR)/thirdparty/libjpeg -I$(MUPDF_DIR)/scripts/libjpeg \
+	-I$(MUPDF_DIR)/source/fitz -Icore/include -Icore/src
 WPRINT_CXXFLAGS := $(WPRINT_CFLAGS) -std=gnu++11 -fno-exceptions -fno-rtti
 
 MUPDF_OUT := build/mupdf
@@ -48,7 +49,11 @@ MUPDF_ARGS := OS=Linux OUT=$(abspath $(MUPDF_OUT)) \
 	tesseract=no HAVE_OBJCOPY=no USE_SYSTEM_LIBS=no \
 	XCFLAGS="$(MUPDF_CFLAGS)" CC="$(CC)" CXX="$(CXX)" AR="$(AR)" RANLIB="$(RANLIB)"
 
-CFLAGS  += -I$(MUPDF_DIR)/include
+# core 侧的 IPP / 能力 / 打印桥接直接调用内嵌 libcups 与 wprint 头文件。
+CFLAGS  += -I$(CUPS_DIR) -I$(CUPS_DIR)/cups -I$(MUPDF_DIR)/include \
+	-I$(WPRINT_DIR) -I$(WPRINT_DIR)/include -I$(WPRINT_DIR)/ipphelper \
+	-I$(WPRINT_DIR)/plugins -I$(WPRINT_DIR)/plugins/genPCLm/inc \
+	$(EXTRA_CFLAGS)
 LDFLAGS += -lm
 ifneq (,$(findstring android,$(shell $(CC) -dumpmachine 2>/dev/null)))
 LDFLAGS += -llog

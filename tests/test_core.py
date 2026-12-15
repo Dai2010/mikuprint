@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Offline checks for the embedded print stack: URF/PWG/PCLm encoding and
+libcups IPP queries/Print-Job against a local mock server (Digest auth)."""
+import http.server
+import os
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+KPCLI = sys.argv[1] if len(sys.argv) > 1 else "build/kpcli"
+
+
+TEST_IPP_PORT = 16310
+
+
+def run(*args, timeout=30):
+    env = os.environ.copy()
+    env["KP_IPP_PORT"] = str(TEST_IPP_PORT)
+    return subprocess.run([KPCLI, *args], capture_output=True, text=True,
+                          timeout=timeout, env=env)
+
+
+def ipp_val_str(v):
+    return v.encode()
+
+
+def ipp_val_int(v):
+    return struct.pack(">i", v)
+
+
+def ipp_val_enum(v):
+    return struct.pack(">i", v)
+
+
+def ipp_val_bool(v):
+    return b"\x01" if v else b"\x00"
+
+
+def ipp_val_range(lo, hi):
+    return struct.pack(">ii", lo, hi)
+
+
+def ipp_val_res(x, y, units=3):
+    return struct.pack(">iib", x, y, units)
+
+
+def ipp_attr(tag, name, *values):
+    out = bytearray([tag])
+    nb = name.encode()
+    out += struct.pack(">H", len(nb)) + nb
+    for i, v in enumerate(values):
+        if i:
+            out += bytes([tag]) + b"\x00\x00"
+        out += struct.pack(">H", len(v)) + v
+    return bytes(out)
+
+
+def ipp_msg(status, reqid, attrs=b"", group=b"\x04"):
+    hdr = b"\x01\x01" + struct.pack(">H", status) + reqid
+    op = b"\x01" + ipp_attr(0x47, "attributes-charset", b"utf-8") + \
+         ipp_attr(0x48, "attributes-natural-language", b"en")
+    return hdr + op + group + attrs + b"\x03"
+
+
+def printer_attrs():
+    a = b""
+    a += ipp_attr(0x42, "printer-name", b"Mock Printer")
+    a += ipp_attr(0x41, "printer-make-and-model", b"Mock Model X")
+    a += ipp_attr(0x45, "printer-uuid", b"uuid:11111111-2222-3333-4444-555555555555")
+    a += ipp_attr(0x23, "printer-state", ipp_val_enum(3))
+    a += ipp_attr(0x22, "printer-is-accepting-jobs", ipp_val_bool(True))
+    a += ipp_attr(0x41, "printer-state-message", b"Ready")
+    a += ipp_attr(0x44, "printer-state-reasons", b"none")
+    a += ipp_attr(0x22, "color-supported", ipp_val_bool(True))
+    a += ipp_attr(0x44, "sides-supported", b"one-sided", b"two-sided-long-edge")
+    a += ipp_attr(0x49, "document-format-supported",
+                  b"application/pdf", b"image/pwg-raster",
+                  b"application/PCLm", b"image/urf")
+    a += ipp_attr(0x44, "media-supported",
+                  b"iso_a4_210x297mm", b"na_letter_8.5x11in")
+    a += ipp_attr(0x44, "media-default", b"iso_a4_210x297mm")
+    a += ipp_attr(0x44, "media-type-supported", b"stationery", b"photographic")
+    a += ipp_attr(0x44, "media-source-supported", b"auto", b"tray-1")
+    a += ipp_attr(0x44, "print-color-mode-supported", b"color", b"monochrome")
+    a += ipp_attr(0x23, "print-quality-supported", ipp_val_enum(3),
+                  ipp_val_enum(4), ipp_val_enum(5))
+    a += ipp_attr(0x32, "printer-resolution-supported",
+                  ipp_val_res(300, 300), ipp_val_res(600, 600))
+    a += ipp_attr(0x33, "copies-supported", ipp_val_range(1, 99))
+    for margin in ("media-left-margin-supported", "media-right-margin-supported",
+                   "media-top-margin-supported", "media-bottom-margin-supported"):
+        a += ipp_attr(0x21, margin, ipp_val_int(0))
+    return a
+
+
+def print_job_response(reqid, status=0x0000):
+    attrs = ipp_attr(0x21, "job-id", ipp_val_int(1))
+    attrs += ipp_attr(0x23, "job-state", ipp_val_enum(3))
+    attrs += ipp_attr(0x44, "job-state-reasons", b"none")
+    return ipp_msg(status, reqid, attrs, group=b"\x02")
+
+
+class MockState:
+    require_digest = True
+    print_statuses = []
+    requests = []
+    auth_seen = 0
+    print_docs = []
+    chunked_probe = False
+    http_fail = 0
+    drop_print_response = False
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _authed(self):
+        auth = self.headers.get("Authorization", "")
+        if auth.startswith("Digest ") and 'username="guest"' in auth:
+            MockState.auth_seen += 1
+            return True
+        return False
+
+    def _challenge(self):
+        self.send_response(401)
+        self.send_header(
+            "WWW-Authenticate",
+            'Digest realm="miku", nonce="mikunonce", algorithm=MD5, qop="auth"',
+        )
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+    def handle_expect_100(self):
+        if MockState.require_digest and not self._authed():
+            self._challenge()
+            return False
+        self.send_response_only(100)
+        self.end_headers()
+        return True
+
+    def _read_body(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        data = b""
+        if length:
+            data = self.rfile.read(length)
+        return data
+
+    def do_POST(self):
+        body = self._read_body()
+        MockState.requests.append((self.path, len(body), self.headers.get("Authorization", "")))
+        if MockState.require_digest and not self._authed():
+            self._challenge()
+            return
+        if len(body) < 8:
+            self.send_response(400)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        reqid = body[4:8]
+        opcode = struct.unpack(">H", body[2:4])[0]
+        if opcode == 0x000B:  # Get-Printer-Attributes
+            resp = ipp_msg(0x0000, reqid, printer_attrs(), group=b"\x04")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/ipp")
+            if MockState.chunked_probe:
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                mid = len(resp) // 2
+                for part in (resp[:mid], resp[mid:]):
+                    self.wfile.write(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+            else:
+                self.send_header("Content-Length", str(len(resp)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(resp)
+            return
+
+        if opcode == 0x0002:  # Print-Job
+            if MockState.http_fail:
+                self.send_response(MockState.http_fail)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+            if MockState.drop_print_response:
+                self.close_connection = True
+                return
+            status = MockState.print_statuses.pop(0) if MockState.print_statuses else 0x0000
+            if status == 0x0000:
+                MockState.print_docs.append(body)
+            resp = print_job_response(reqid, status)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/ipp")
+            self.send_header("Content-Length", str(len(resp)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        resp = ipp_msg(0x0501, reqid)  # operation-not-supported
+        self.send_response(200)
+        self.send_header("Content-Type", "application/ipp")
+        self.send_header("Content-Length", str(len(resp)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(resp)
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def check_encode(tmp):
+    p = os.path.join(tmp, "u.urf")
+    r = run("urfdump", p, "0", "300", "32", "16")
+    assert r.returncode == 0, r.stdout + r.stderr
+    data = open(p, "rb").read()
+    assert data[:8] == b"UNIRAST\x00", data[:8]
+    assert struct.unpack(">I", data[8:12])[0] == 1
+    assert data[12] == 8 and data[13] == 0
+    w, h, dpi = struct.unpack(">III", data[24:36])
+    assert (w, h, dpi) == (64, 32, 600), (w, h, dpi)
+
+    p = os.path.join(tmp, "uc.urf")
+    r = run("urfdump", p, "color", "300", "32", "16")
+    assert r.returncode == 0, r.stdout + r.stderr
+    data = open(p, "rb").read()
+    assert data[12] == 24 and data[13] == 1
+
+    p = os.path.join(tmp, "out.pwg")
+    r = run("wprintdump", p, "pwg", "0", "300", "64", "48")
+    assert r.returncode == 0, r.stdout + r.stderr
+    data = open(p, "rb").read()
+    assert data[:4] == b"RaS2" and data[4:13] == b"PwgRaster", data[:16]
+    # cups_page_header2_t follows the 4-byte sync word.
+    hdr = data[4:]
+    cw, ch = struct.unpack(">II", hdr[372:380])
+    assert (cw, ch) == (64, 48), (cw, ch)
+    # PWG RLE can compress a small synthetic page to a few dozen bytes.
+    assert len(data) > 1804
+
+    p = os.path.join(tmp, "out.pclm")
+    r = run("wprintdump", p, "pclm", "color", "300", "1200", "1800", timeout=90)
+    assert r.returncode == 0, r.stdout + r.stderr
+    data = open(p, "rb").read()
+    assert data.startswith(b"%PDF"), data[:16]
+    assert len(data) > 200
+
+
+def check_ipp(tmp):
+    srv = Server(("127.0.0.1", TEST_IPP_PORT), Handler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        MockState.require_digest = True
+        MockState.print_statuses = []
+        MockState.auth_seen = 0
+        MockState.requests.clear()
+        MockState.print_docs.clear()
+
+        r = run("probe", "127.0.0.1", timeout=40)
+        assert r.returncode == 0, r.stdout + r.stderr
+        out = r.stdout
+        assert "rc=0" in out, out
+        assert "Mock Model X" in out, out
+        assert "media     : iso_a4_210x297mm na_letter_8.5x11in" in out, out
+        assert "cmode     : color monochrome" in out, out
+        assert "res       : 300 600" in out, out
+        assert "pdf=1 pclm=1 pwg=1 urf=1" in out, out
+        assert MockState.auth_seen > 0, "Digest auth was not attempted"
+
+        MockState.chunked_probe = True
+        r = run("probe", "127.0.0.1", timeout=40)
+        MockState.chunked_probe = False
+        assert r.returncode == 0 and "rc=0" in r.stdout, r.stdout + r.stderr
+
+        pdf = os.path.join(tmp, "doc.pdf")
+        payload = b"%PDF-1.4\n%mikuprint-mock-document\n" + b"x" * 4096
+        open(pdf, "wb").write(payload)
+
+        MockState.print_statuses = []
+        r = run("print", "127.0.0.1", pdf, "application/pdf", timeout=40)
+        assert r.returncode == 0, (r.stdout + r.stderr + "\n" +
+                                   repr(MockState.requests))
+        assert MockState.print_docs and MockState.print_docs[-1].endswith(payload), \
+            "document bytes were truncated"
+
+        # Raster path through wprint PWG encoder + libcups.
+        MockState.print_docs.clear()
+        r = run("testpage", "127.0.0.1", "pwg", "50", timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert MockState.print_docs, "no Print-Job body"
+        assert b"RaS2PwgRaster" in MockState.print_docs[-1]
+        assert len(MockState.print_docs[-1]) > 1500
+
+        # 0x0411: device rejects format; error text preserved.
+        MockState.print_statuses = [0x0411]
+        r = run("print", "127.0.0.1", pdf, "application/pdf", timeout=40)
+        assert r.returncode != 0
+        assert "设备不接受" in (r.stdout + r.stderr), r.stdout + r.stderr
+
+        # 0x0507 busy: retried once after 2 s and succeeds.
+        MockState.print_statuses = [0x0507, 0x0000]
+        started = time.time()
+        r = run("print", "127.0.0.1", pdf, "application/pdf", timeout=40)
+        elapsed = time.time() - started
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert elapsed >= 1.8, f"busy retry did not wait: {elapsed:.2f}s"
+
+        # HTTP 4xx is an explicit reject, not an unknown delivery.
+        MockState.http_fail = 404
+        r = run("print", "127.0.0.1", pdf, "application/pdf", timeout=40)
+        MockState.http_fail = 0
+        assert r.returncode != 0
+        assert "HTTP 404" in (r.stdout + r.stderr), r.stdout + r.stderr
+
+        # Connection dropped after sending: -2 / no receipt, do not claim success.
+        MockState.drop_print_response = True
+        r = run("print", "127.0.0.1", pdf, "application/pdf", timeout=40)
+        MockState.drop_print_response = False
+        assert r.returncode != 0
+        assert "没有回执" in (r.stdout + r.stderr), r.stdout + r.stderr
+
+        # Nothing listening: -1 / cannot connect.
+        r = run("print", "127.0.0.2", pdf, "application/pdf", timeout=20)
+        assert r.returncode != 0
+        assert "无法连接" in (r.stdout + r.stderr), r.stdout + r.stderr
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        check_encode(tmp)
+        try:
+            with socket.socket() as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("127.0.0.1", TEST_IPP_PORT))
+        except OSError as e:
+            print(f"SKIP IPP tests: port {TEST_IPP_PORT} unavailable: {e}")
+        else:
+            check_ipp(tmp)
+    print("test_core: OK")
+
+
+if __name__ == "__main__":
+    main()

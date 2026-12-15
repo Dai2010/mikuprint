@@ -98,6 +98,16 @@ typedef struct {
     int print_scalings_supported_count;
     char print_scaling_default[MAX_PRINT_SCALING_LENGTH]; /* Printer default value */
     unsigned char jobPagesPerSetSupported;
+    /* Extended by mikuprint: URF and legacy PDLs outside the AOSP core set. */
+    unsigned char canPrintURF;
+    unsigned char canPrintPCL5;
+    unsigned char canPrintPCL6;
+    unsigned char canPrintPostScript;
+    int copiesSupported;
+    char sidesSupportedValues[8][MAX_PRINT_SCALING_LENGTH];
+    unsigned int numSidesSupported;
+    char colorModesSupported[8][MAX_PRINT_SCALING_LENGTH];
+    unsigned int numColorModesSupported;
 } printer_capabilities_t;
 
 #endif // __PRINTER_CAPABILITIES_TYPES_H__

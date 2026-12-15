@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef struct {
     const char       *ip;
@@ -103,6 +104,37 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
     out->color = ctx.tmp.color;
     snprintf(out->status, sizeof out->status, "%s", ctx.tmp.status);
     out->accepting_jobs = ctx.tmp.accepting_jobs;
+    out->color_declared = ctx.tmp.color_declared;
+    out->state = ctx.tmp.state;
+    snprintf(out->state_message, sizeof out->state_message, "%s",
+             ctx.tmp.state_message);
+    /* Extended capability model from wprint / libcups parse. */
+    snprintf(out->media_default, sizeof out->media_default, "%s",
+             ctx.tmp.media_default);
+    memcpy(out->media_sizes, ctx.tmp.media_sizes, sizeof out->media_sizes);
+    memcpy(out->media_types, ctx.tmp.media_types, sizeof out->media_types);
+    memcpy(out->media_trays, ctx.tmp.media_trays, sizeof out->media_trays);
+    memcpy(out->color_modes, ctx.tmp.color_modes, sizeof out->color_modes);
+    memcpy(out->sides, ctx.tmp.sides, sizeof out->sides);
+    memcpy(out->resolutions, ctx.tmp.resolutions, sizeof out->resolutions);
+    memcpy(out->print_qualities, ctx.tmp.print_qualities,
+           sizeof out->print_qualities);
+    out->max_copies = ctx.tmp.max_copies;
+    out->media_size_count = ctx.tmp.media_size_count;
+    out->media_type_count = ctx.tmp.media_type_count;
+    out->media_tray_count = ctx.tmp.media_tray_count;
+    out->color_mode_count = ctx.tmp.color_mode_count;
+    out->sides_count = ctx.tmp.sides_count;
+    out->resolution_count = ctx.tmp.resolution_count;
+    out->print_quality_count = ctx.tmp.print_quality_count;
+    out->borderless = ctx.tmp.borderless;
+    out->can_print_pdf = ctx.tmp.can_print_pdf;
+    out->can_print_pclm = ctx.tmp.can_print_pclm;
+    out->can_print_pwg = ctx.tmp.can_print_pwg;
+    out->can_print_urf = ctx.tmp.can_print_urf;
+    out->can_print_pcl5 = ctx.tmp.can_print_pcl5;
+    out->can_print_pcl6 = ctx.tmp.can_print_pcl6;
+    out->can_print_ps = ctx.tmp.can_print_ps;
     /* 阶段 1 已经读过扫描仪状态端点，这里直接用；0 表示没有扫描单元。 */
     out->scan_protocols = dev->scan_protocols;
     /* IPP 没给状态时，用 9100 的 PJL STATUS 补上。 */
@@ -127,6 +159,51 @@ int kp_probe_ipp(const char *ip, int timeout_ms, kp_device_profile_t *out)
     memset(out, 0, sizeof *out);
     snprintf(out->ip, sizeof out->ip, "%s", ip);
     return kp_ipp_get_attributes(ip, timeout_ms, out);
+}
+
+int kp_probe_address(const char *ip, int timeout_ms, kp_device_profile_t *out)
+{
+    if (!ip || !out)
+        return -1;
+    uint32_t addr = 0;
+    if (kp_ip4_parse(ip, &addr) != 0)
+        return -2;
+    if (timeout_ms <= 0)
+        timeout_ms = 4000;
+
+    kp_discovered_device_t dev;
+    memset(&dev, 0, sizeof dev);
+    snprintf(dev.ip, sizeof dev.ip, "%s", ip);
+
+    int probe_ms = timeout_ms < 700 ? timeout_ms : 700;
+    int fd = kp_tcp_connect(ip, kp_ipp_port(), probe_ms);
+    if (fd >= 0) {
+        close(fd);
+        dev.open_ports |= KP_PORT_IPP_631;
+    }
+    fd = kp_tcp_connect(ip, 9100, probe_ms);
+    if (fd >= 0) {
+        close(fd);
+        dev.open_ports |= KP_PORT_RAW_9100;
+    }
+    fd = kp_tcp_connect(ip, 80, probe_ms);
+    if (fd >= 0) {
+        close(fd);
+        dev.open_ports |= KP_PORT_HTTP;
+    }
+    if (!dev.open_ports)
+        return -2;
+
+    int rc = kp_probe_device(&dev, timeout_ms, out);
+    if ((dev.open_ports & KP_PORT_HTTP) || rc != 0) {
+        uint8_t sc = kp_scanner_probe(ip, timeout_ms < 1200 ? timeout_ms : 1200);
+        if (sc) {
+            out->scan_protocols |= sc;
+            if (rc != 0)
+                rc = 0;
+        }
+    }
+    return rc;
 }
 
 int kp_probe_raw(const char *ip, const char *mdns_pdl, int timeout_ms,

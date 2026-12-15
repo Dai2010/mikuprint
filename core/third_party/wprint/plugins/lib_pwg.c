@@ -307,11 +307,21 @@ static int _print_swath(pcl_job_info_t *job_info, char *rgb_pixels, int start_ro
      * (from _start_page()) * num_components * strip_height
      */
     if (ras_out != NULL) {
-        unsigned result = cupsRasterWritePixels(ras_out, (unsigned char *) rgb_pixels, outBuffSize);
-        LOGD("cupsRasterWritePixels return %d", result);
+        /* libcups 2.4 的 cupsRasterWritePixels 每次只接受一行（len 必须等于
+         * cupsBytesPerLine）；旧 AOSP 代码一次传整条 swath，会被直接丢弃。 */
+        int rowbytes = header_pwg.cupsBytesPerLine;
+        unsigned char *ptr = (unsigned char *) rgb_pixels;
+        for (int r = 0; r < num_rows && rowbytes > 0; r++) {
+            unsigned result = cupsRasterWritePixels(ras_out, ptr + (size_t)r * rowbytes,
+                    (unsigned)rowbytes);
+            LOGD("cupsRasterWritePixels return %d", result);
+            if (result != (unsigned)rowbytes)
+                break;
+        }
     } else {
         LOGD("cupsRasterWritePixels raster is null");
     }
+    (void) outBuffSize;
     return OK;
 }
 

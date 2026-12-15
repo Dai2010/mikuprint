@@ -1260,15 +1260,23 @@ void parse_printerAttributes(ipp_t *response, printer_capabilities_t *capabiliti
         for (i = 0; i < ippGetCount(attrptr); i++) {
             ippGetRange(attrptr, i, &upper);
         }
+        capabilities->copiesSupported = upper;
         if (upper > 1) {
             capabilities->canCopy = 1;
         }
     }
+    capabilities->numColorModesSupported = 0;
     if ((attrptr = ippFindAttribute(response, "print-color-mode-supported", IPP_TAG_KEYWORD)) !=
             NULL) {
         for (i = 0; i < ippGetCount(attrptr); i++) {
-            if (strcmp("color", ippGetString(attrptr, i, NULL)) == 0) {
+            const char *v = ippGetString(attrptr, i, NULL);
+            if (strcmp("color", v) == 0) {
                 capabilities->color = 1;
+            }
+            if (capabilities->numColorModesSupported < 8) {
+                strlcpy(capabilities->colorModesSupported[
+                        capabilities->numColorModesSupported++], v,
+                        MAX_PRINT_SCALING_LENGTH);
             }
         }
     }
@@ -1285,31 +1293,46 @@ void parse_printerAttributes(ipp_t *response, printer_capabilities_t *capabiliti
     char imagePCLm[] = "application/PCLm";
     char imagePWG[] = "image/pwg-raster";
     char imagePDF[] = "image/pdf";
+    char imageURF[] = "image/urf";
     char applicationPDF[] = "application/pdf";
+    char pcl5[] = "application/vnd.hp-PCL";
+    char pcl6[] = "application/vnd.hp-PCLXL";
+    char ps[] = "application/postscript";
 
     if ((attrptr = ippFindAttribute(response, "document-format-supported", IPP_TAG_MIMETYPE))
             != NULL) {
         for (i = 0; i < ippGetCount(attrptr); i++) {
-            if (strcmp(imagePDF, ippGetString(attrptr, i, NULL)) == 0) {
+            const char *v = ippGetString(attrptr, i, NULL);
+            if (strcasecmp(imagePDF, v) == 0 || strcasecmp(applicationPDF, v) == 0) {
                 capabilities->canPrintPDF = 1;
-            } else if (strcmp(applicationPDF, ippGetString(attrptr, i, NULL)) == 0) {
-                capabilities->canPrintPDF = 1;
-            } else if (strcmp(imagePCLm, ippGetString(attrptr, i, NULL)) == 0) {
+            } else if (strcasecmp(imagePCLm, v) == 0) {
                 capabilities->canPrintPCLm = 1;
-            } else if (strcmp(applicationPDF, ippGetString(attrptr, i, NULL)) == 0) {
-                capabilities->canPrintPDF = 1;
-            } else if (strcmp(imagePWG, ippGetString(attrptr, i, NULL)) == 0) {
+            } else if (strcasecmp(imagePWG, v) == 0) {
                 capabilities->canPrintPWG = 1;
+            } else if (strcasecmp(imageURF, v) == 0) {
+                capabilities->canPrintURF = 1;
+            } else if (strcasecmp(pcl5, v) == 0) {
+                capabilities->canPrintPCL5 = 1;
+            } else if (strcasecmp(pcl6, v) == 0) {
+                capabilities->canPrintPCL6 = 1;
+            } else if (strcasecmp(ps, v) == 0) {
+                capabilities->canPrintPostScript = 1;
             }
         }
     }
 
+    capabilities->numSidesSupported = 0;
     if ((attrptr = ippFindAttribute(response, "sides-supported", IPP_TAG_KEYWORD)) != NULL) {
         capabilities->sidesSupported = 1;
         for (i = 0; i < ippGetCount(attrptr); i++) {
-            if (strcmp(IPP_SIDES_TWO_SIDED_SHORT_EDGE, ippGetString(attrptr, i, NULL)) == 0) {
+            const char *v = ippGetString(attrptr, i, NULL);
+            if (capabilities->numSidesSupported < 8) {
+                strlcpy(capabilities->sidesSupportedValues[
+                        capabilities->numSidesSupported++], v, MAX_PRINT_SCALING_LENGTH);
+            }
+            if (strcmp(IPP_SIDES_TWO_SIDED_SHORT_EDGE, v) == 0) {
                 capabilities->duplex = 1;
-            } else if (strcmp(IPP_SIDES_TWO_SIDED_LONG_EDGE, ippGetString(attrptr, i, NULL)) == 0) {
+            } else if (strcmp(IPP_SIDES_TWO_SIDED_LONG_EDGE, v) == 0) {
                 capabilities->duplex = 1;
             }
         }

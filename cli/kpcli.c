@@ -45,13 +45,9 @@ static int cmd_probe(int argc, char **argv)
         fprintf(stderr, "用法: kpcli probe <ip>\n");
         return 1;
     }
-    kp_discovered_device_t d;
-    memset(&d, 0, sizeof d);
-    snprintf(d.ip, sizeof d.ip, "%s", argv[2]);
-    d.open_ports = KP_PORT_IPP_631 | KP_PORT_RAW_9100;
-
     kp_device_profile_t p;
-    int rc = kp_probe_device(&d, 4000, &p);
+    memset(&p, 0, sizeof p);
+    int rc = kp_probe_address(argv[2], 4000, &p);
     char fmt[128];
     kp_formats_to_string(p.supported_formats, fmt, sizeof fmt);
 
@@ -69,6 +65,30 @@ static int cmd_probe(int argc, char **argv)
     printf("color     : %d\n", (int)p.color);
     printf("status    : %s\n", p.status);
     printf("state     : %d %s\n", (int)p.state, p.state_message);
+    printf("caps      : media=%u type=%u tray=%u cmode=%u sides=%u res=%u quality=%u "
+           "copies=%d borderless=%u\n",
+           p.media_size_count, p.media_type_count, p.media_tray_count,
+           p.color_mode_count, p.sides_count, p.resolution_count,
+           p.print_quality_count, (int)p.max_copies, p.borderless);
+    printf("media     :");
+    for (int i = 0; i < p.media_size_count; i++)
+        printf(" %s", p.media_sizes[i]);
+    printf("\nmedia-def : %s\n", p.media_default);
+    printf("cmode     :");
+    for (int i = 0; i < p.color_mode_count; i++)
+        printf(" %s", p.color_modes[i]);
+    printf("\ntrays     :");
+    for (int i = 0; i < p.media_tray_count; i++)
+        printf(" %s", p.media_trays[i]);
+    printf("\nsides     :");
+    for (int i = 0; i < p.sides_count; i++)
+        printf(" %s", p.sides[i]);
+    printf("\nres       :");
+    for (int i = 0; i < p.resolution_count; i++)
+        printf(" %d", (int)p.resolutions[i]);
+    printf("\nflags     : pdf=%u pclm=%u pwg=%u urf=%u pcl5=%u pcl6=%u ps=%u\n",
+           p.can_print_pdf, p.can_print_pclm, p.can_print_pwg, p.can_print_urf,
+           p.can_print_pcl5, p.can_print_pcl6, p.can_print_ps);
     return 0;
 }
 
@@ -249,13 +269,13 @@ static int cmd_testpage(int argc, char **argv)
 static int cmd_urfdump(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "用法: kpcli urfdump <文件> [color]\n");
+        fprintf(stderr, "用法: kpcli urfdump <文件> [color] [dpi] [宽度] [高度]\n");
         return 1;
     }
     int color = argc > 3 && strcmp(argv[3], "color") == 0;
     int dpi = argc > 4 ? atoi(argv[4]) : 300;
-    int w = dpi * 2480 / 300;
-    int h = dpi * 3508 / 300;
+    int w = argc > 5 ? atoi(argv[5]) : dpi * 2480 / 300;
+    int h = argc > 6 ? atoi(argv[6]) : dpi * 3508 / 300;
 
     size_t n = (size_t)w * h * 4;
     unsigned char *rgba = malloc(n);
@@ -288,6 +308,47 @@ static int cmd_urfdump(int argc, char **argv)
 
     /* 复用打印通道的编码，只把字节写进文件，用来离线核对。 */
     int rc = kp_urf_dump(argv[2], rgba, w, h, dpi, color);
+    printf("rc=%d\n", rc);
+    free(rgba);
+    return rc == 0 ? 0 : 1;
+}
+
+/* 用 wprint 编码器把测试页写成 PWG/PCLm 文件，做离线回归。 */
+static int cmd_wprintdump(int argc, char **argv)
+{
+    if (argc < 4) {
+        fprintf(stderr, "用法: kpcli wprintdump <文件> <pwg|pclm> [color] [dpi] [宽度] [高度]\n");
+        return 1;
+    }
+    int color = argc > 4 && strcmp(argv[4], "color") == 0;
+    int dpi = argc > 5 ? atoi(argv[5]) : 300;
+    int w = argc > 6 ? atoi(argv[6]) : dpi * 2480 / 300;
+    int h = argc > 7 ? atoi(argv[7]) : dpi * 3508 / 300;
+
+    size_t n = (size_t)w * h * 4;
+    unsigned char *rgba = malloc(n);
+    if (!rgba) {
+        fprintf(stderr, "内存不足\n");
+        return 1;
+    }
+    memset(rgba, 0xFF, n);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int edge = x < 20 || y < 20 || x >= w - 20 || y >= h - 20;
+            int bar = (y % 400) < 40 && y > 200 && y < h - 200;
+            if (edge || bar) {
+                unsigned char *p = rgba + ((size_t)y * w + x) * 4;
+                p[0] = p[1] = p[2] = 0;
+            } else if (color) {
+                unsigned char *p = rgba + ((size_t)y * w + x) * 4;
+                p[0] = (unsigned char)(x * 255 / w);
+                p[1] = (unsigned char)(y * 255 / h);
+                p[2] = 200;
+            }
+        }
+    }
+
+    int rc = kp_wprint_dump(argv[2], argv[3], rgba, w, h, dpi, color);
     printf("rc=%d\n", rc);
     free(rgba);
     return rc == 0 ? 0 : 1;
@@ -500,7 +561,8 @@ int main(int argc, char **argv)
                 "      kpcli print <ip> <文件> [mime]\n"
                 "      kpcli print-raw <ip> <文件> <PDF|PCL|POSTSCRIPT>\n"
                 "      kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi]\n"
-                "      kpcli urfdump <文件> [color]\n"
+                "      kpcli urfdump <文件> [color] [dpi] [w] [h]\n"
+                "      kpcli wprintdump <文件> <pwg|pclm> [color] [dpi] [w] [h]\n"
                 "      kpcli pwgdump <文件> [dpi]\n"
                 "      kpcli pdfinfo <文件>\n"
                 "      kpcli pdfrender <文件> <页码> <dpi> [输出.rgb]\n"
@@ -523,6 +585,8 @@ int main(int argc, char **argv)
         return cmd_testpage(argc, argv);
     if (strcmp(argv[1], "urfdump") == 0)
         return cmd_urfdump(argc, argv);
+    if (strcmp(argv[1], "wprintdump") == 0)
+        return cmd_wprintdump(argc, argv);
     if (strcmp(argv[1], "pwgdump") == 0)
         return cmd_pwgdump(argc, argv);
     if (strcmp(argv[1], "pdfinfo") == 0)

@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "kp_internal.h"
+#include "urf.h"
+#include "wprint_bridge.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +15,7 @@
 
 #define PWG_HS 1796
 
-/* 定义在 URF 那一节，PWG 页头是网络序，先声明。 */
+/* PWG 页头是网络序。 */
 static void put_be32(uint8_t *p, uint32_t v);
 
 /* RGBA -> 8 位灰度。URF 直接用它，保留抗锯齿；其余格式再抖成 1bpp。 */
@@ -236,16 +238,7 @@ static int raw_send(const char *ip, const char *lang,
     return rc;
 }
 
-/* ---------- URF (Apple Raster / AirPrint) ----------
- * 文件头 12 字节：8 字节 "UNIRAST\0" + 大端页数。
- * 页头 32 字节：bpp / colorspace / duplex / quality，随后 7 个大端 32 位
- * 依次是 unknown0、unknown1、宽、高、dpi、unknown2、unknown3。
- * 光栅体按行：一个「行重复」字节（0 表示 1 行，n 表示 n+1 行），
- * 再是一串 PackBits 式指令：
- *   0x00..0x7F  重复下一个像素 (code+1) 次
- *   0x81..0xFF  原样拷贝 (-code)+1 个像素
- *   0x80        本行剩余部分全部填白
- * URF 只有 8/24/32 位，没有 1bpp，所以这里展开成 8 位灰度（0=黑，255=白）。 */
+/* URF 编码在 core/src/urf.c，打印路径与 wprint 插件共用同一份实现。 */
 
 static void put_be32(uint8_t *p, uint32_t v)
 {
@@ -253,159 +246,6 @@ static void put_be32(uint8_t *p, uint32_t v)
     p[1] = (uint8_t)(v >> 16);
     p[2] = (uint8_t)(v >> 8);
     p[3] = (uint8_t)v;
-}
-
-/* 一行编码到 out，返回字节数。px 是每像素字节数（灰度 1，RGB 3）。
- * out 至少 w*(px+1)+4 字节。 */
-static size_t urf_row(const uint8_t *row, int w, int px, uint8_t *out)
-{
-    static const uint8_t white[3] = {0xFF, 0xFF, 0xFF};
-
-    int all_white = 1;
-    for (int x = 0; x < w; x++) {
-        if (memcmp(row + (size_t)x * px, white, (size_t)px) != 0) {
-            all_white = 0;
-            break;
-        }
-    }
-    if (all_white) {
-        out[0] = 0x80;
-        return 1;
-    }
-
-    size_t o = 0;
-    int x = 0;
-    while (x < w) {
-        const uint8_t *cur = row + (size_t)x * px;
-        int run = 0;
-        while (x + run < w &&
-               memcmp(row + (size_t)(x + run) * px, cur, (size_t)px) == 0)
-            run++;
-
-        /* 行尾整段白：用 0x80 收掉，比逐段写省字节 */
-        if (memcmp(cur, white, (size_t)px) == 0 && x + run == w) {
-            out[o++] = 0x80;
-            break;
-        }
-
-        while (run > 0) {
-            int chunk = run > 128 ? 128 : run;
-            out[o++] = (uint8_t)(chunk - 1);
-            memcpy(out + o, cur, (size_t)px);
-            o += (size_t)px;
-            run -= chunk;
-            x += chunk;
-        }
-    }
-    return o;
-}
-
-/* HP 按 600 dpi 解释 URF；不到 600 就用像素复制放大上去。 */
-static int urf_scale(int dpi)
-{
-    if (dpi <= 0 || dpi >= 600)
-        return 1;
-    int s = 600 / dpi;
-    return s < 1 ? 1 : s;
-}
-
-/* bpp 8 = 灰度（px 1，colorspace 0），bpp 24 = sRGB（px 3，colorspace 1）。
- * scale 把每像素放大 scale×scale：HP 只按 600 dpi 解释 URF，
- * 送 300 dpi 的栅格会被当成 600 dpi 印在左上角（约半页大）。 */
-static size_t urf_encode(const uint8_t *plane, int w, int h, int dpi,
-                         int px, uint8_t bpp, uint8_t colorspace,
-                         int scale, kp_buf_t *out)
-{
-    if (scale < 1)
-        scale = 1;
-
-    int ow = w * scale;
-    int oh = h * scale;
-
-    uint8_t fh[12];
-    memcpy(fh, "UNIRAST", 7);
-    fh[7] = 0;
-    put_be32(fh + 8, 1); /* 一页 */
-    kp_buf_add(out, fh, sizeof fh);
-
-    uint8_t ph[32];
-    memset(ph, 0, sizeof ph);
-    ph[0] = bpp;
-    ph[1] = colorspace;
-    ph[2] = 0; /* duplex: none */
-    ph[3] = 3; /* quality */
-    put_be32(ph + 12, (uint32_t)ow);
-    put_be32(ph + 16, (uint32_t)oh);
-    put_be32(ph + 20, (uint32_t)(dpi * scale));
-    kp_buf_add(out, ph, sizeof ph);
-
-    size_t cap = (size_t)ow * (size_t)(px + 1) + 4;
-    uint8_t *row = malloc(cap);
-    uint8_t *prev = malloc(cap);
-    uint8_t *wide = malloc((size_t)ow * (size_t)px);
-    if (!row || !prev || !wide) {
-        free(row);
-        free(prev);
-        free(wide);
-        return 0;
-    }
-
-    size_t prev_len = 0;
-    int repeat = 0;
-    int last_sy = -1;
-    size_t len = 0;
-
-    for (int vy = 0; vy < oh; vy++) {
-        int sy = vy / scale;
-        if (sy != last_sy) {
-            const uint8_t *src = plane + (size_t)sy * w * px;
-            if (scale == 1) {
-                memcpy(wide, src, (size_t)w * px);
-            } else {
-                for (int x = 0; x < w; x++) {
-                    for (int k = 0; k < scale; k++) {
-                        memcpy(wide + (size_t)(x * scale + k) * px,
-                               src + (size_t)x * px, (size_t)px);
-                    }
-                }
-            }
-            len = urf_row(wide, ow, px, row);
-            last_sy = sy;
-        }
-
-        if (prev_len && len == prev_len && memcmp(row, prev, len) == 0) {
-            if (repeat < 255) {
-                repeat++;
-                continue;
-            }
-            uint8_t rc = (uint8_t)repeat;
-            kp_buf_add(out, &rc, 1);
-            kp_buf_add(out, prev, prev_len);
-            memcpy(prev, row, len);
-            repeat = 0;
-            continue;
-        }
-
-        if (prev_len) {
-            uint8_t rc = (uint8_t)repeat;
-            kp_buf_add(out, &rc, 1);
-            kp_buf_add(out, prev, prev_len);
-        }
-        memcpy(prev, row, len);
-        prev_len = len;
-        repeat = 0;
-    }
-
-    if (prev_len) {
-        uint8_t rc = (uint8_t)repeat;
-        kp_buf_add(out, &rc, 1);
-        kp_buf_add(out, prev, prev_len);
-    }
-
-    free(row);
-    free(prev);
-    free(wide);
-    return out->len;
 }
 
 /* 调试：把文件原样从 9100 送出去（PJL 指定语言）。 */
@@ -461,31 +301,8 @@ int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height,
         return -1;
 
     kp_buf_t out = {0};
-    size_t n = 0;
-    int scale = urf_scale(dpi);
-
-    if (color) {
-        size_t npx = (size_t)width * height;
-        uint8_t *rgb = malloc(npx * 3);
-        if (!rgb)
-            return -1;
-        for (size_t i = 0; i < npx; i++) {
-            rgb[i * 3 + 0] = rgba[i * 4 + 0];
-            rgb[i * 3 + 1] = rgba[i * 4 + 1];
-            rgb[i * 3 + 2] = rgba[i * 4 + 2];
-        }
-        n = urf_encode(rgb, width, height, dpi, 3, 24, 1, scale, &out);
-        free(rgb);
-    } else {
-        uint8_t *gray = malloc((size_t)width * height);
-        if (!gray)
-            return -1;
-        rgba_to_gray(rgba, width, height, gray);
-        n = urf_encode(gray, width, height, dpi, 1, 8, 0, scale, &out);
-        free(gray);
-    }
-
-    if (!n) {
+    if (kp_urf_encode_rgba(rgba, width, height, dpi, color, &out) != 0 ||
+        out.len == 0) {
         kp_buf_free(&out);
         return -1;
     }
@@ -495,10 +312,11 @@ int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height,
         kp_buf_free(&out);
         return -1;
     }
-    size_t w = fwrite(out.p, 1, out.len, f);
+    size_t expect = out.len;
+    size_t wrote = fwrite(out.p, 1, expect, f);
     fclose(f);
     kp_buf_free(&out);
-    return w == n ? 0 : -1;
+    return wrote == expect ? 0 : -1;
 }
 
 /* ---------- 候选链 ---------- */
@@ -521,29 +339,40 @@ static const char *fmt_mime(uint32_t f)
     }
 }
 
-static int build_candidates(uint8_t protocol, uint32_t formats, cand_t *c)
+static int build_candidates(uint8_t protocol, uint32_t formats,
+                            const printer_capabilities_t *caps, cand_t *c)
 {
-    int n = 0;
+    uint32_t eff = formats;
+    if (caps) {
+        if (caps->canPrintPDF) eff |= KP_FMT_PDF;
+        if (caps->canPrintURF) eff |= KP_FMT_URF;
+        if (caps->canPrintPWG) eff |= KP_FMT_PWG;
+        if (caps->canPrintPCLm) eff |= KP_FMT_PCLM;
+        if (caps->canPrintPCL5) eff |= KP_FMT_PCL5;
+        if (caps->canPrintPCL6) eff |= KP_FMT_PCL6;
+        if (caps->canPrintPostScript) eff |= KP_FMT_PS;
+    }
 
+    int n = 0;
     if (protocol & KP_PORT_IPP_631) {
-        if (formats & KP_FMT_PDF)  c[n++] = (cand_t){KP_FMT_PDF, TP_IPP};
-        if (formats & KP_FMT_URF)  c[n++] = (cand_t){KP_FMT_URF, TP_IPP};
-        if (formats & KP_FMT_PWG)  c[n++] = (cand_t){KP_FMT_PWG, TP_IPP};
-        if (formats & KP_FMT_PCLM) c[n++] = (cand_t){KP_FMT_PCLM, TP_IPP};
+        if (eff & KP_FMT_PDF)  c[n++] = (cand_t){KP_FMT_PDF, TP_IPP};
+        if (eff & KP_FMT_URF)  c[n++] = (cand_t){KP_FMT_URF, TP_IPP};
+        if (eff & KP_FMT_PWG)  c[n++] = (cand_t){KP_FMT_PWG, TP_IPP};
+        if (eff & KP_FMT_PCLM) c[n++] = (cand_t){KP_FMT_PCLM, TP_IPP};
     }
     if (protocol & KP_PORT_RAW_9100) {
-        if (formats & KP_FMT_PCL5) c[n++] = (cand_t){KP_FMT_PCL5, TP_RAW};
-        if (formats & KP_FMT_PCL6) c[n++] = (cand_t){KP_FMT_PCL6, TP_RAW};
-        if (formats & KP_FMT_PS)   c[n++] = (cand_t){KP_FMT_PS, TP_RAW};
+        if (eff & KP_FMT_PCL5) c[n++] = (cand_t){KP_FMT_PCL5, TP_RAW};
+        if (eff & KP_FMT_PCL6) c[n++] = (cand_t){KP_FMT_PCL6, TP_RAW};
+        if (eff & KP_FMT_PS)   c[n++] = (cand_t){KP_FMT_PS, TP_RAW};
         /* 同一份光栅换个通道再试一次：631 常因格式名或头字段被判 0x0411，
          * 而 9100 加 PJL 进同一个解码器反而过。 */
-        if (formats & KP_FMT_URF)  c[n++] = (cand_t){KP_FMT_URF, TP_RAW};
-        if (formats & KP_FMT_PWG)  c[n++] = (cand_t){KP_FMT_PWG, TP_RAW};
+        if (eff & KP_FMT_URF)  c[n++] = (cand_t){KP_FMT_URF, TP_RAW};
+        if (eff & KP_FMT_PWG)  c[n++] = (cand_t){KP_FMT_PWG, TP_RAW};
         /* 什么都没声明时盲猜 PCL。631 还活着就说明设备能被好好问清楚，
          * 别拿猜出来的格式去赌纸；只有 9100 是唯一通道时才试。 */
         if (!(protocol & KP_PORT_IPP_631) &&
-            !(formats & (KP_FMT_PCL5 | KP_FMT_PCL6 | KP_FMT_PS |
-                         KP_FMT_PWG | KP_FMT_URF)))
+            !(eff & (KP_FMT_PCL5 | KP_FMT_PCL6 | KP_FMT_PS |
+                     KP_FMT_PWG | KP_FMT_URF)))
             c[n++] = (cand_t){KP_FMT_PCL6, TP_RAW};
     }
     return n;
@@ -577,8 +406,8 @@ static void learned_set(const char *ip, uint32_t fmt)
 }
 
 static int send_candidate(const char *ip, const cand_t *c,
-                          const uint8_t *bits, const uint8_t *gray,
-                          const uint8_t *rgb, int color,
+                          const uint8_t *rgba,
+                          const uint8_t *bits, const uint8_t *gray, int color,
                           int w, int h, int dpi, int copies, int duplex,
                           int *ipp_status, char *err, size_t errsz)
 {
@@ -588,12 +417,17 @@ static int send_candidate(const char *ip, const cand_t *c,
 
     /* 先按格式编码，再看从哪个口送出去 —— 同一份 PWG 既能进 631 也能进 9100。 */
     if (c->fmt == KP_FMT_PWG) {
+#ifdef KP_LEGACY_PRINT_PATH
         built = pwg_encode(bits, w, h, dpi, &doc) > 0;
+#else
+        built = kp_wprint_encode_rgba(KP_FMT_PWG, rgba, w, h, dpi, copies,
+                                      duplex, color, &doc) == 0 && doc.len > 0;
+#endif
+    } else if (c->fmt == KP_FMT_PCLM) {
+        built = kp_wprint_encode_rgba(KP_FMT_PCLM, rgba, w, h, dpi, copies,
+                                      duplex, color, &doc) == 0 && doc.len > 0;
     } else if (c->fmt == KP_FMT_URF) {
-        if (color && rgb)
-            built = urf_encode(rgb, w, h, dpi, 3, 24, 1, urf_scale(dpi), &doc) > 0;
-        else
-            built = urf_encode(gray, w, h, dpi, 1, 8, 0, urf_scale(dpi), &doc) > 0;
+        built = kp_urf_encode_rgba(rgba, w, h, dpi, color, &doc) == 0 && doc.len > 0;
     } else if (c->fmt == KP_FMT_PCL5 || c->fmt == KP_FMT_PCL6) {
         built = pcl5_encode(bits, w, h, dpi, copies, duplex, &doc) > 0;
     }
@@ -688,22 +522,12 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
     rgba_to_gray(rgba, width, height, gray);
     gray_to_1bpp(gray, width, height, bits);
 
-    /* 彩色只有 URF 走得到，按需拆出 RGB 平面（A4 300dpi 约 26 MB）。 */
-    uint8_t *rgb = NULL;
-    if (color) {
-        rgb = malloc((size_t)width * height * 3);
-        if (rgb) {
-            size_t npx = (size_t)width * height;
-            for (size_t i = 0; i < npx; i++) {
-                rgb[i * 3 + 0] = rgba[i * 4 + 0];
-                rgb[i * 3 + 1] = rgba[i * 4 + 1];
-                rgb[i * 3 + 2] = rgba[i * 4 + 2];
-            }
-        }
-    }
+    printer_capabilities_t caps;
+    if (!kp_wprint_caps_load(ip, &caps))
+        kp_wprint_caps_from_formats(protocol, formats, &caps);
 
-    cand_t cands[8];
-    int n = build_candidates(protocol, formats, cands);
+    cand_t cands[10];
+    int n = build_candidates(protocol, formats, &caps, cands);
 
     uint32_t learned = learned_get(ip);
     if (learned && n > 0) {
@@ -723,8 +547,8 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
     for (int i = 0; i < n; i++) {
         int st = -1;
         char e[192] = "";
-        int r = send_candidate(ip, &cands[i], bits, gray, rgb, color, width, height,
-                               dpi, copies, duplex, &st, e, sizeof e);
+        int r = send_candidate(ip, &cands[i], rgba, bits, gray, color,
+                               width, height, dpi, copies, duplex, &st, e, sizeof e);
         if (r == 0) {
             learned_set(ip, cands[i].fmt);
             rc = 0;
@@ -736,8 +560,8 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
             sleep(2);
             st = -1;
             e[0] = '\0';
-            r = send_candidate(ip, &cands[i], bits, gray, rgb, color, width, height,
-                               dpi, copies, duplex, &st, e, sizeof e);
+            r = send_candidate(ip, &cands[i], rgba, bits, gray, color,
+                               width, height, dpi, copies, duplex, &st, e, sizeof e);
             if (r == 0) {
                 learned_set(ip, cands[i].fmt);
                 rc = 0;
@@ -763,6 +587,5 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
 
     free(bits);
     free(gray);
-    free(rgb);
     return rc;
 }

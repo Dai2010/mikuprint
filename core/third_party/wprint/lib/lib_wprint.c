@@ -1467,10 +1467,13 @@ extern wprint_plugin_t *libwprintplugin_pcl_reg(void);
 
 extern wprint_plugin_t *libwprintplugin_pdf_reg(void);
 
+extern wprint_plugin_t *libwprintplugin_urf_reg(void);
+
 static void _setup_print_plugins() {
     plugin_reset();
     plugin_add(libwprintplugin_pcl_reg());
     plugin_add(libwprintplugin_pdf_reg());
+    plugin_add(libwprintplugin_urf_reg());
 }
 
 bool wprintIsRunning() {
@@ -1657,7 +1660,7 @@ status_t wprintGetCapabilities(const wprint_connect_info_t *connect_info,
     _validate_supported_media_trays(printer_cap);
 
     printer_cap->isSupported = (printer_cap->canPrintPCLm || printer_cap->canPrintPDF ||
-            printer_cap->canPrintPWG);
+            printer_cap->canPrintPWG || printer_cap->canPrintURF);
 
     if (result == OK) {
         LOGD("\tmake: %s", printer_cap->make);
@@ -1713,6 +1716,8 @@ char *_get_print_format(const char *mime_type, const wprint_job_params_t *job_pa
 #endif // (USE_PWG_OVER_PCLM != 0)
     } else if (cap->canPrintPWG) {
         print_format = PRINT_FORMAT_PWG;
+    } else if (cap->canPrintURF) {
+        print_format = PRINT_FORMAT_URF;
     } else {
         errno = EBADRQC;
     }

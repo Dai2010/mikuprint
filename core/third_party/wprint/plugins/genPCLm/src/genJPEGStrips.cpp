@@ -17,12 +17,38 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "common_defines.h"
 #include <wprint_debug.h>
 
 extern "C"
 {
 #include <jpeglib.h>
+typedef void *backing_store_ptr;
+#include "jmemcust.h"
+}
+
+static void *kp_jpeg_get_small(j_common_ptr cinfo, size_t n) {
+    (void) cinfo;
+    return malloc(n);
+}
+
+static void kp_jpeg_free_small(j_common_ptr cinfo, void *p, size_t n) {
+    (void) cinfo;
+    (void) n;
+    free(p);
+}
+
+static void *kp_jpeg_get_large(j_common_ptr cinfo, size_t n) {
+    (void) cinfo;
+    return malloc(n);
+}
+
+static void kp_jpeg_free_large(j_common_ptr cinfo, void *p, size_t n) {
+    (void) cinfo;
+    (void) n;
+    free(p);
 }
 
 #define TAG "genJPEGStrips"
@@ -51,11 +77,18 @@ GLOBAL(void)
 write_JPEG_Buff(ubyte *buffPtr, int quality, int image_width, int image_height,
         JSAMPLE *imageBuffer, int resolution, colorSpaceDisposition destCS, int *numCompBytes) {
     struct jpeg_error_mgr jerr;
+    jpeg_cust_mem_data custm;
+    memset(&custm, 0, sizeof custm);
+    if (!jpeg_cust_mem_init(&custm, NULL, NULL, NULL, NULL,
+            kp_jpeg_get_small, kp_jpeg_free_small,
+            kp_jpeg_get_large, kp_jpeg_free_large, NULL)) {
+        return;
+    }
 
     // Step 1: allocate and initialize JPEG compression object
     struct jpeg_compress_struct cinfo = {
             .err = jpeg_std_error(&jerr),
-            .client_data = NULL,
+            .client_data = &custm,
     };
 
     // Now we can initialize the JPEG compression object.
@@ -114,7 +147,6 @@ write_JPEG_Buff(ubyte *buffPtr, int quality, int image_width, int image_height,
         row_pointer[0] = &imageBuffer[cinfo.next_scanline * row_stride];
         (void) jpeg_write_scanlines(&cinfo, row_pointer, 1);
     }
-
     // Step 6: Finish compression
 
     jpeg_finish_compress(&cinfo);

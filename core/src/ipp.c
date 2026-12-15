@@ -1,259 +1,161 @@
 #define _POSIX_C_SOURCE 200809L
 #include "kp_internal.h"
+#include "wprint_bridge.h"
 
+#include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <unistd.h>
 
-/* IPP 1.1 最小子集：Get-Printer-Attributes + Digest 认证。
- * 只读，不会产生打印作业。 */
+#include "cups.h"
+#include "ipp.h"
+#include "ipphelper.h"
+#include "media.h"
 
-#define IPP_OP_GET_ATTRS 0x000B
-#define TAG_OP_ATTRS     0x01
-#define TAG_JOB_ATTRS    0x02
-#define TAG_END          0x03
+/* IPP 能力查询与 Print-Job，基于内嵌 libcups。
+ * 只读探测阶段只做 Get-Printer-Attributes；不会产生打印作业。 */
 
-static size_t put_u16(uint8_t *p, uint16_t v)
+int kp_ipp_port(void)
 {
-    p[0] = (uint8_t)(v >> 8);
-    p[1] = (uint8_t)(v & 0xFF);
-    return 2;
+    const char *e = getenv("KP_IPP_PORT");
+    if (e && *e) {
+        int p = atoi(e);
+        if (p > 0 && p < 65536)
+            return p;
+    }
+    return 631;
 }
 
-static size_t put_attr(uint8_t *buf, uint8_t tag, const char *name,
-                       const char *val, size_t vlen)
+static const char *kp_password_cb(const char *prompt)
 {
-    size_t nl = strlen(name);
-    size_t o = 0;
-    buf[o++] = tag;
-    o += put_u16(buf + o, (uint16_t)nl);
-    memcpy(buf + o, name, nl);
-    o += nl;
-    o += put_u16(buf + o, (uint16_t)vlen);
-    if (vlen)
-        memcpy(buf + o, val, vlen);
-    return o + vlen;
+    (void)prompt;
+    return "";
 }
 
-static size_t build_get_attrs(uint8_t *buf, const char *uri)
+static void cups_prepare_auth(void)
 {
-    size_t o = 0;
-    buf[o++] = 0x01; /* version 1.1 */
-    buf[o++] = 0x01;
-    o += put_u16(buf + o, IPP_OP_GET_ATTRS);
-    o += put_u16(buf + o, 0);
-    o += put_u16(buf + o, 1); /* request-id 1 */
-
-    buf[o++] = TAG_OP_ATTRS;
-    o += put_attr(buf + o, 0x47, "attributes-charset", "utf-8", 5);
-    o += put_attr(buf + o, 0x48, "attributes-natural-language", "en", 2);
-    o += put_attr(buf + o, 0x45, "printer-uri", uri, strlen(uri));
-    o += put_attr(buf + o, 0x42, "requesting-user-name", "mikuprint", 9);
-    buf[o++] = TAG_END;
-    return o;
+    /* 局域网打印机的 Digest 认证通常接受 guest / 空口令；显式设置避免
+     * libcups 退回到需要控制台的默认密码回调。 */
+    cupsSetUser("guest");
+    cupsSetPasswordCB(kp_password_cb);
 }
 
-typedef struct {
-    int      status;
-    char     www_auth[512];
-    kp_buf_t body;
-} http_resp_t;
-
-static int http_post(const char *ip, int port, const char *path,
-                     const uint8_t *body, size_t blen, const char *auth,
-                     int timeout_ms, http_resp_t *out)
+static http_t *kp_http_connect(const char *ip, int timeout_ms)
 {
-    int fd = kp_tcp_connect(ip, port, timeout_ms);
-    if (fd < 0)
-        return -1;
-
-    char hdr[1024];
-    int n = snprintf(hdr, sizeof hdr,
-                     "POST %s HTTP/1.1\r\n"
-                     "Host: %s:%d\r\n"
-                     "Content-Type: application/ipp\r\n"
-                     "Content-Length: %zu\r\n"
-                     "Connection: close\r\n"
-                     "%s%s"
-                     "\r\n",
-                     path, ip, port, blen,
-                     auth ? "Authorization: " : "",
-                     auth ? auth : "");
-    if (n <= 0) {
-        close(fd);
-        return -1;
-    }
-    if (kp_tcp_send_all(fd, hdr, (size_t)n) != 0 ||
-        kp_tcp_send_all(fd, body, blen) != 0) {
-        close(fd);
-        return -2;   /* 请求没写干净，对端可能已经收到一部分 */
-    }
-
-    kp_buf_t raw = {0};
-    kp_tcp_read_http(fd, &raw, timeout_ms);
-    close(fd);
-
-    if (!raw.p) {
-        kp_buf_free(&raw);
-        return -3;   /* 发出去了却没回执，作业可能已被收下 */
-    }
-
-    out->status = 0;
-    sscanf(raw.p, "HTTP/%*d.%*d %d", &out->status);
-    out->www_auth[0] = '\0';
-
-    const char *p = raw.p;
-    const char *hdr_end = strstr(raw.p, "\r\n\r\n");
-    const char *limit = hdr_end ? hdr_end : raw.p + raw.len;
-
-    while (p < limit) {
-        const char *eol = strstr(p, "\r\n");
-        if (!eol || eol > limit)
-            break;
-        if (strncasecmp(p, "WWW-Authenticate:", 17) == 0) {
-            const char *v = p + 17;
-            while (*v == ' ')
-                v++;
-            size_t l = (size_t)(eol - v);
-            if (l >= sizeof out->www_auth)
-                l = sizeof out->www_auth - 1;
-            memcpy(out->www_auth, v, l);
-            out->www_auth[l] = '\0';
-        }
-        p = eol + 2;
-    }
-
-    int chunked = 0;
-    if (hdr_end) {
-        size_t hl = (size_t)(hdr_end - raw.p);
-        char *hcopy = malloc(hl + 1);
-        if (hcopy) {
-            memcpy(hcopy, raw.p, hl);
-            hcopy[hl] = '\0';
-            if (strcasestr(hcopy, "transfer-encoding:") && strcasestr(hcopy, "chunked"))
-                chunked = 1;
-            free(hcopy);
-        }
-    }
-
-    if (hdr_end)
-        kp_buf_add(&out->body, hdr_end + 4, raw.len - (size_t)(hdr_end + 4 - raw.p));
-    if (chunked)
-        kp_dechunk(&out->body);
-    if (kp_log_active()) {
-        kp_log_line("IPP %s:%d%s -> %d req=%zu resp=%zu",
-                    ip, port, path, out->status, blen, raw.len);
-        kp_log_blob("  >", body, blen);
-        kp_log_blob("  <", raw.p, raw.len);
-    }
-    if (getenv("KP_DEBUG")) {
-        size_t show = raw.len < 320 ? raw.len : 320;
-        fprintf(stderr, "[http] raw[%zu]: ", raw.len);
-        for (size_t i = 0; i < show; i++)
-            fputc(raw.p[i] >= 32 && raw.p[i] < 127 ? raw.p[i] : '.', stderr);
-        fprintf(stderr, "\n");
-    }
-    kp_buf_free(&raw);
-    return 0;
+    cups_prepare_auth();
+    if (timeout_ms <= 0)
+        timeout_ms = 5000;
+    http_t *http = httpConnect2(ip, kp_ipp_port(), NULL, AF_INET,
+                                HTTP_ENCRYPTION_IF_REQUESTED, 1,
+                                timeout_ms, NULL);
+    if (!http)
+        return NULL;
+    httpSetTimeout(http, (double)timeout_ms / 1000.0, NULL, NULL);
+    return http;
 }
 
-static void digest_field(const char *hdr, const char *key, char *out, size_t n)
+static void copy_attr_string(char *dst, size_t n, ipp_t *resp, const char *name)
 {
-    out[0] = '\0';
-    size_t kl = strlen(key);
-    const char *p = hdr;
-    while (p && *p) {
-        p = strcasestr(p, key);
-        if (!p)
-            return;
-        p += kl;
-        while (*p == ' ')
-            p++;
-        if (*p != '=')
-            continue;
-        p++;
-        while (*p == ' ')
-            p++;
-        if (*p == '"') {
-            p++;
-            const char *e = strchr(p, '"');
-            if (!e)
-                return;
-            size_t l = (size_t)(e - p);
-            if (l >= n)
-                l = n - 1;
-            memcpy(out, p, l);
-            out[l] = '\0';
-            return;
-        }
-        size_t l = strcspn(p, ", \r\n");
-        if (l >= n)
-            l = n - 1;
-        memcpy(out, p, l);
-        out[l] = '\0';
+    if (!dst || !n || dst[0])
         return;
+    ipp_attribute_t *a = ippFindAttribute(resp, name, IPP_TAG_ZERO);
+    if (!a || ippGetCount(a) <= 0)
+        return;
+    const char *v = ippGetString(a, 0, NULL);
+    if (v)
+        snprintf(dst, n, "%s", v);
+}
+
+static void add_attr_keywords(void *base, size_t stride, uint8_t *count,
+                              int max, ipp_t *resp, const char *name)
+{
+    ipp_attribute_t *a = ippFindAttribute(resp, name, IPP_TAG_ZERO);
+    if (!a || !base || !count || stride < 2)
+        return;
+    int n = ippGetCount(a);
+    for (int i = 0; i < n && *count < max; i++) {
+        const char *v = ippGetString(a, i, NULL);
+        if (!v || !*v)
+            continue;
+        int dup = 0;
+        for (int k = 0; k < *count; k++) {
+            if (!strcmp((char *)base + (size_t)k * stride, v)) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+        char *slot = (char *)base + (size_t)(*count) * stride;
+        snprintf(slot, stride, "%.*s", (int)stride - 1, v);
+        (*count)++;
     }
 }
 
-static int build_digest_auth(const char *www_auth, const char *path,
-                             char *out, size_t n)
+static int mime_to_fmt(const char *m)
 {
-    char realm[128], nonce[160], qop[32], opaque[160];
-    digest_field(www_auth, "realm", realm, sizeof realm);
-    digest_field(www_auth, "nonce", nonce, sizeof nonce);
-    digest_field(www_auth, "qop", qop, sizeof qop);
-    digest_field(www_auth, "opaque", opaque, sizeof opaque);
-    if (!realm[0] || !nonce[0])
-        return -1;
-
-    const char *user = "guest";
-    const char *pass = "";
-
-    char a1[320], a2[256], ha1[33], ha2[33], resp[33];
-    snprintf(a1, sizeof a1, "%s:%s:%s", user, realm, pass);
-    kp_md5_hex(a1, ha1);
-    snprintf(a2, sizeof a2, "POST:%s", path);
-    kp_md5_hex(a2, ha2);
-
-    if (qop[0]) {
-        char a3[512];
-        snprintf(a3, sizeof a3, "%s:%s:00000001:mikuprint1:auth:%s", ha1, nonce, ha2);
-        kp_md5_hex(a3, resp);
-        snprintf(out, n,
-                 "Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", "
-                 "uri=\"%s\", response=\"%s\", algorithm=MD5, qop=auth, "
-                 "nc=00000001, cnonce=\"mikuprint1\"%s%s%s",
-                 user, realm, nonce, path, resp,
-                 opaque[0] ? ", opaque=\"" : "", opaque[0] ? opaque : "",
-                 opaque[0] ? "\"" : "");
-    } else {
-        char a3[512];
-        snprintf(a3, sizeof a3, "%s:%s:%s", ha1, nonce, ha2);
-        kp_md5_hex(a3, resp);
-        snprintf(out, n,
-                 "Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", "
-                 "uri=\"%s\", response=\"%s\", algorithm=MD5%s%s%s",
-                 user, realm, nonce, path, resp,
-                 opaque[0] ? ", opaque=\"" : "", opaque[0] ? opaque : "",
-                 opaque[0] ? "\"" : "");
-    }
-    return 0;
-}
-
-static uint16_t rd16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
-
-static uint32_t mime_to_fmt(const char *m)
-{
+    if (!m)
+        return 0;
     if (!strcasecmp(m, "image/urf")) return KP_FMT_URF;
     if (!strcasecmp(m, "image/pwg-raster")) return KP_FMT_PWG;
     if (!strcasecmp(m, "application/PCLm")) return KP_FMT_PCLM;
     if (!strcasecmp(m, "application/pdf")) return KP_FMT_PDF;
     if (!strcasecmp(m, "application/vnd.hp-PCLXL")) return KP_FMT_PCL6;
     if (!strcasecmp(m, "application/vnd.hp-PCL")) return KP_FMT_PCL5;
+    if (!strcasecmp(m, "application/postscript")) return KP_FMT_PS;
     return 0;
 }
+
+static const char *const kp_requested_attrs[] = {
+    "ipp-versions-supported",
+    "printer-make-and-model",
+    "printer-info",
+    "printer-dns-sd-name",
+    "printer-name",
+    "printer-location",
+    "printer-uuid",
+    "printer-uri-supported",
+    "uri-security-supported",
+    "uri-authentication-supported",
+    "color-supported",
+    "copies-supported",
+    "document-format-supported",
+    "media-col-default",
+    "media-default",
+    "media-left-margin-supported",
+    "media-right-margin-supported",
+    "media-top-margin-supported",
+    "media-bottom-margin-supported",
+    "media-supported",
+    "media-type-supported",
+    "media-source-supported",
+    "media-ready",
+    "media-col-ready",
+    "output-bin-supported",
+    "print-color-mode-supported",
+    "print-quality-supported",
+    "printer-output-tray",
+    "printer-resolution-supported",
+    "sides-supported",
+    "printer-device-id",
+    "epcl-version-supported",
+    "pclm-raster-back-side",
+    "pclm-strip-height-preferred",
+    "pclm-compression-method-preferred",
+    "pclm-source-resolution-supported",
+    "pwg-raster-document-sheet-back",
+    "document-format-details-supported",
+    "print-scaling-supported",
+    "print-scaling-default",
+    "job-pages-per-set-supported",
+    "mopria-certified",
+    "mopria_certified",
+    "printer-state",
+    "printer-is-accepting-jobs",
+    "printer-state-message",
+    "printer-state-reasons",
+};
 
 int kp_ipp_get_attributes(const char *ip, int timeout_ms,
                           kp_device_profile_t *out)
@@ -261,137 +163,208 @@ int kp_ipp_get_attributes(const char *ip, int timeout_ms,
     if (!ip || !out)
         return -1;
 
+    memset(out, 0, sizeof *out);
+    snprintf(out->ip, sizeof out->ip, "%s", ip);
+
     const char *path = "/ipp/print";
     char uri[128];
-    snprintf(uri, sizeof uri, "ipp://%s:631%s", ip, path);
+    snprintf(uri, sizeof uri, "ipp://%s:%d%s", ip, kp_ipp_port(), path);
 
-    uint8_t req[1024];
-    size_t rlen = build_get_attrs(req, uri);
-
-    http_resp_t r;
-    memset(&r, 0, sizeof r);
-    if (http_post(ip, 631, path, req, rlen, NULL, timeout_ms, &r) != 0)
+    http_t *http = kp_http_connect(ip, timeout_ms);
+    if (!http)
         return -1;
 
-    if (r.status == 401 && r.www_auth[0]) {
-        char auth[768];
-        if (build_digest_auth(r.www_auth, path, auth, sizeof auth) == 0) {
-            kp_buf_free(&r.body);
-            memset(&r, 0, sizeof r);
-            /* 重发的结果不能丢：失败就当这次探测没成功，别去读空响应。 */
-            if (http_post(ip, 631, path, req, rlen, auth, timeout_ms, &r) != 0)
-                return -1;
-        }
-    }
-
-    if (r.status != 200 || !r.body.p || r.body.len < 8) {
-        if (getenv("KP_DEBUG"))
-            fprintf(stderr, "[ipp] status=%d body=%zu auth=%s\n",
-                    r.status, r.body.len, r.www_auth[0] ? r.www_auth : "-");
-        kp_buf_free(&r.body);
+    ipp_t *req = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
+    if (!req) {
+        httpClose(http);
         return -1;
     }
+    ippSetVersion(req, 1, 1);
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri);
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name",
+                 NULL, "mikuprint");
+    int nattrs = (int)(sizeof kp_requested_attrs / sizeof kp_requested_attrs[0]);
+    ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes",
+                  nattrs, NULL, (const char * const *)kp_requested_attrs);
 
+    ipp_t *resp = cupsDoRequest(http, req, path);
     if (getenv("KP_DEBUG"))
-        fprintf(stderr, "[ipp] status=%d body=%zu\n", r.status, r.body.len);
-
-    const uint8_t *p = (const uint8_t *)r.body.p;
-    size_t len = r.body.len;
-    if (getenv("KP_DEBUG"))
-        fprintf(stderr, "[ipp] head=%02x%02x%02x%02x%02x%02x%02x%02x\n",
-                p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
-    if (rd16(p + 2) != 0x0000) {
-        kp_buf_free(&r.body);
+        fprintf(stderr, "[ipp] %s %s resp=%s err=%s\n", ip, path,
+                resp ? "ok" : "null", cupsLastErrorString());
+    if (!resp) {
+        httpClose(http);
+        return -1;
+    }
+    if (ippGetStatusCode(resp) != IPP_STATUS_OK) {
+        ippDelete(resp);
+        httpClose(http);
         return -1;
     }
 
-    size_t off = 8;
-    char cur[96] = "";
-    char sides[1024] = "";
-    char reasons[192] = "";
     char make_model[128] = "";
+    char name[128] = "";
+    char status[192] = "";
+    ipp_attribute_t *a;
 
-    while (off < len) {
-        uint8_t tag = p[off++];
-        if (tag == TAG_END)
-            break;
-        if (tag < 0x10)
-            continue;
-        if (off + 2 > len)
-            break;
-        uint16_t nl = rd16(p + off);
-        off += 2;
-        if (nl && off + nl > len)
-            break;
-        if (nl) {
-            size_t cp = nl < sizeof cur - 1 ? nl : sizeof cur - 1;
-            memcpy(cur, p + off, cp);
-            cur[cp] = '\0';
-            off += nl;
-        }
-        if (off + 2 > len)
-            break;
-        uint16_t vl = rd16(p + off);
-        off += 2;
-        if (off + vl > len)
-            break;
-        const uint8_t *v = p + off;
-
-        if (!strcmp(cur, "printer-name") && tag == 0x42)
-            snprintf(out->name, sizeof out->name, "%.*s", (int)vl, (const char *)v);
-        else if (!strcmp(cur, "printer-info") && tag == 0x41 && !out->name[0])
-            snprintf(out->name, sizeof out->name, "%.*s", (int)vl, (const char *)v);
-        else if (!strcmp(cur, "printer-make-and-model") && tag == 0x41)
-            snprintf(make_model, sizeof make_model, "%.*s", (int)vl, (const char *)v);
-        else if (!strcmp(cur, "printer-uuid") && tag == 0x45)
-            snprintf(out->uuid, sizeof out->uuid, "%.*s", (int)vl, (const char *)v);
-        else if (!strcmp(cur, "document-format-supported") && tag == 0x49) {
-            char m[96];
-            snprintf(m, sizeof m, "%.*s", (int)vl, (const char *)v);
-            out->supported_formats |= mime_to_fmt(m);
-        } else if (!strcmp(cur, "sides-supported") && tag == 0x44) {
-            if (strlen(sides) + vl + 2 < sizeof sides) {
-                if (sides[0])
-                    strcat(sides, ",");
-                strncat(sides, (const char *)v, vl);
-            }
-        } else if (!strcmp(cur, "color-supported") && tag == 0x22) {
-            if (vl >= 1)
-                out->color = v[0] ? KP_COLOR_COLOR : KP_COLOR_MONO;
-        } else if (!strcmp(cur, "printer-state-reasons") && tag == 0x44) {
-            if (strlen(reasons) + vl + 2 < sizeof reasons) {
-                if (reasons[0])
-                    strcat(reasons, ",");
-                strncat(reasons, (const char *)v, vl);
-            }
-        } else if (!strcmp(cur, "printer-is-accepting-jobs") && tag == 0x22) {
-            if (vl >= 1)
-                out->accepting_jobs = v[0] ? 1 : 0;
-        } else if (!strcmp(cur, "printer-state") && tag == 0x21) {
-            if (vl == 4)
-                out->state = (int32_t)(((uint32_t)v[0] << 24) | ((uint32_t)v[1] << 16) |
-                                       ((uint32_t)v[2] << 8) | v[3]);
-        } else if (!strcmp(cur, "printer-state-message") && tag == 0x41) {
-            snprintf(out->state_message, sizeof out->state_message, "%.*s", (int)vl,
-                     (const char *)v);
-        }
-
-        off += vl;
-    }
-    kp_buf_free(&r.body);
-
-    /* 型号比 printer-name（常是主机名 HP28B3FD）更像设备名。 */
+    copy_attr_string(name, sizeof name, resp, "printer-name");
+    copy_attr_string(out->uuid, sizeof out->uuid, resp, "printer-uuid");
+    copy_attr_string(make_model, sizeof make_model, resp, "printer-make-and-model");
+    if (!name[0])
+        copy_attr_string(name, sizeof name, resp, "printer-info");
     if (make_model[0]) {
         snprintf(out->name, sizeof out->name, "%s", make_model);
         snprintf(out->model, sizeof out->model, "%s", make_model);
+    } else if (name[0]) {
+        snprintf(out->name, sizeof out->name, "%s", name);
     }
 
-    if (sides[0])
-        out->duplex = strstr(sides, "two-sided") ? KP_DUPLEX_SUPPORTED
-                                                 : KP_DUPLEX_SIMPLEX_ONLY;
-    snprintf(out->status, sizeof out->status, "%s", reasons);
+    if ((a = ippFindAttribute(resp, "sides-supported", IPP_TAG_ZERO)) != NULL) {
+        for (int i = 0; i < ippGetCount(a) && out->sides_count < 6; i++) {
+            const char *v = ippGetString(a, i, NULL);
+            if (!v)
+                continue;
+            snprintf(out->sides[out->sides_count++], 24, "%s", v);
+            if (strstr(v, "two-sided"))
+                out->duplex = KP_DUPLEX_SUPPORTED;
+        }
+        if (out->duplex == KP_DUPLEX_UNKNOWN)
+            out->duplex = KP_DUPLEX_SIMPLEX_ONLY;
+    }
+
+    if ((a = ippFindAttribute(resp, "color-supported", IPP_TAG_ZERO)) != NULL) {
+        if (ippGetBoolean(a, 0))
+            out->color = KP_COLOR_COLOR;
+        out->color_declared = ippGetBoolean(a, 0) ? 1 : 0;
+    }
+
+    if ((a = ippFindAttribute(resp, "document-format-supported", IPP_TAG_ZERO)) != NULL) {
+        for (int i = 0; i < ippGetCount(a); i++)
+            out->supported_formats |= (uint32_t)mime_to_fmt(ippGetString(a, i, NULL));
+    }
+
+    if ((a = ippFindAttribute(resp, "printer-state-reasons", IPP_TAG_ZERO)) != NULL) {
+        for (int i = 0; i < ippGetCount(a); i++) {
+            const char *v = ippGetString(a, i, NULL);
+            if (!v)
+                continue;
+            size_t used = strlen(status);
+            if (used && used + 1 < sizeof status)
+                strcat(status, ",");
+            strncat(status, v, sizeof status - strlen(status) - 1);
+        }
+    }
+    snprintf(out->status, sizeof out->status, "%s", status);
+
+    if ((a = ippFindAttribute(resp, "printer-is-accepting-jobs", IPP_TAG_ZERO)) != NULL)
+        out->accepting_jobs = ippGetBoolean(a, 0) ? 1 : 0;
+    if ((a = ippFindAttribute(resp, "printer-state", IPP_TAG_ZERO)) != NULL)
+        out->state = ippGetInteger(a, 0);
+    copy_attr_string(out->state_message, sizeof out->state_message, resp,
+                     "printer-state-message");
+
+    copy_attr_string(out->media_default, sizeof out->media_default, resp,
+                     "media-default");
+    add_attr_keywords(out->media_sizes, 40, &out->media_size_count, 8, resp,
+                      "media-supported");
+    add_attr_keywords(out->media_types, 40, &out->media_type_count, 8, resp,
+                      "media-type-supported");
+    add_attr_keywords(out->media_trays, 40, &out->media_tray_count, 8, resp,
+                      "media-source-supported");
+    add_attr_keywords(out->color_modes, 24, &out->color_mode_count, 6, resp,
+                      "print-color-mode-supported");
+
+    if ((a = ippFindAttribute(resp, "print-quality-supported", IPP_TAG_ZERO)) != NULL) {
+        for (int i = 0; i < ippGetCount(a) && out->print_quality_count < 4; i++)
+            out->print_qualities[out->print_quality_count++] = ippGetInteger(a, i);
+    }
+
+    if ((a = ippFindAttribute(resp, "printer-resolution-supported", IPP_TAG_ZERO)) == NULL)
+        a = ippFindAttribute(resp, "pclm-source-resolution-supported", IPP_TAG_ZERO);
+    if (a) {
+        for (int i = 0; i < ippGetCount(a) && out->resolution_count < 10; i++) {
+            ipp_res_t units;
+            int yres = 0;
+            int xres = ippGetResolution(a, i, &yres, &units);
+            if (xres > 0) {
+                int dup = 0;
+                for (int k = 0; k < out->resolution_count; k++)
+                    if (out->resolutions[k] == xres)
+                        dup = 1;
+                if (!dup)
+                    out->resolutions[out->resolution_count++] = xres;
+            }
+        }
+    }
+
+    if ((a = ippFindAttribute(resp, "copies-supported", IPP_TAG_ZERO)) != NULL) {
+        int upper = 1;
+        ippGetRange(a, 0, &upper);
+        out->max_copies = upper;
+    }
+
+    /* Feed the same response through the AOSP wprint capability model. */
+    printer_capabilities_t caps;
+    memset(&caps, 0, sizeof caps);
+    parse_printerAttributes(resp, &caps);
+    kp_wprint_caps_store(ip, &caps);
+
+    if (!out->name[0] && caps.name[0])
+        snprintf(out->name, sizeof out->name, "%s", caps.name);
+    if (!out->model[0] && caps.make[0])
+        snprintf(out->model, sizeof out->model, "%s", caps.make);
+    if (!out->uuid[0] && caps.uuid[0])
+        snprintf(out->uuid, sizeof out->uuid, "%s", caps.uuid);
+    if (!out->media_default[0] && caps.mediaDefault[0])
+        snprintf(out->media_default, sizeof out->media_default, "%s", caps.mediaDefault);
+
+    if (out->media_size_count == 0 && caps.numSupportedMediaSizes > 0) {
+        for (unsigned i = 0; i < caps.numSupportedMediaSizes && out->media_size_count < 8; i++) {
+            for (int j = 0; j < SUPPORTED_MEDIA_SIZE_COUNT; j++) {
+                if (SupportedMediaSizes[j].media_size == caps.supportedMediaSizes[i]) {
+                    snprintf(out->media_sizes[out->media_size_count++], 40, "%s",
+                             SupportedMediaSizes[j].PWGName);
+                    break;
+                }
+            }
+        }
+    }
+    if (out->resolution_count == 0 && caps.numSupportedResolutions > 0) {
+        for (unsigned i = 0; i < caps.numSupportedResolutions && out->resolution_count < 10; i++)
+            out->resolutions[out->resolution_count++] = caps.supportedResolutions[i];
+    }
+    if (out->sides_count == 0 && caps.numSidesSupported > 0) {
+        for (unsigned i = 0; i < caps.numSidesSupported && out->sides_count < 6; i++)
+            snprintf(out->sides[out->sides_count++], 24, "%s",
+                     caps.sidesSupportedValues[i]);
+    }
+    if (out->color_mode_count == 0 && caps.numColorModesSupported > 0) {
+        for (unsigned i = 0; i < caps.numColorModesSupported &&
+                 out->color_mode_count < 6; i++)
+            snprintf(out->color_modes[out->color_mode_count++], 24, "%s",
+                     caps.colorModesSupported[i]);
+    }
+
+    if (out->duplex == KP_DUPLEX_UNKNOWN && caps.duplex)
+        out->duplex = KP_DUPLEX_SUPPORTED;
+    if (out->color == KP_COLOR_UNKNOWN) {
+        if (caps.color)
+            out->color = KP_COLOR_COLOR;
+    }
+    if (out->max_copies <= 0 && caps.copiesSupported > 0)
+        out->max_copies = caps.copiesSupported;
+
+    out->borderless = caps.borderless ? 1 : 0;
+    out->can_print_pdf = caps.canPrintPDF ? 1 : 0;
+    out->can_print_pclm = caps.canPrintPCLm ? 1 : 0;
+    out->can_print_pwg = caps.canPrintPWG ? 1 : 0;
+    out->can_print_urf = caps.canPrintURF ? 1 : 0;
+    out->can_print_pcl5 = caps.canPrintPCL5 ? 1 : 0;
+    out->can_print_pcl6 = caps.canPrintPCL6 ? 1 : 0;
+    out->can_print_ps = caps.canPrintPostScript ? 1 : 0;
 
     out->usable_protocols |= KP_PORT_IPP_631;
+    ippDelete(resp);
+    httpClose(http);
     return 0;
 }
 
@@ -412,47 +385,6 @@ int kp_ipp_state_only(const char *ip, int timeout_ms,
 
 /* ---------- Print-Job ---------- */
 
-static size_t put_int_attr(uint8_t *buf, const char *name, int32_t v)
-{
-    size_t nl = strlen(name), o = 0;
-    buf[o++] = 0x21;
-    o += put_u16(buf + o, (uint16_t)nl);
-    memcpy(buf + o, name, nl);
-    o += nl;
-    o += put_u16(buf + o, 4);
-    buf[o++] = (uint8_t)(v >> 24);
-    buf[o++] = (uint8_t)(v >> 16);
-    buf[o++] = (uint8_t)(v >> 8);
-    buf[o++] = (uint8_t)v;
-    return o;
-}
-
-static size_t build_print_job(uint8_t *buf, const char *uri, const char *fmt,
-                              int copies, int duplex)
-{
-    size_t o = 0;
-    buf[o++] = 0x01;
-    buf[o++] = 0x01;
-    o += put_u16(buf + o, 0x0002); /* Print-Job */
-    o += put_u16(buf + o, 0);
-    o += put_u16(buf + o, 2);      /* request-id */
-
-    buf[o++] = TAG_OP_ATTRS;
-    o += put_attr(buf + o, 0x47, "attributes-charset", "utf-8", 5);
-    o += put_attr(buf + o, 0x48, "attributes-natural-language", "en", 2);
-    o += put_attr(buf + o, 0x45, "printer-uri", uri, strlen(uri));
-    o += put_attr(buf + o, 0x42, "requesting-user-name", "mikuprint", 9);
-    o += put_attr(buf + o, 0x42, "job-name", "mikuprint", 9);
-    o += put_attr(buf + o, 0x49, "document-format", fmt, strlen(fmt));
-
-    buf[o++] = TAG_JOB_ATTRS;
-    o += put_int_attr(buf + o, "copies", copies > 0 ? copies : 1);
-    const char *sides = duplex ? "two-sided-long-edge" : "one-sided";
-    o += put_attr(buf + o, 0x44, "sides", sides, strlen(sides));
-    buf[o++] = TAG_END;
-    return o;
-}
-
 int kp_ipp_send_document(const char *ip, const char *path, const char *fmt,
                          const uint8_t *data, size_t len, int copies, int duplex,
                          int *ipp_status, char *err, size_t errsz)
@@ -461,68 +393,100 @@ int kp_ipp_send_document(const char *ip, const char *path, const char *fmt,
         err[0] = '\0';
     if (ipp_status)
         *ipp_status = -1;
+    if (!ip || !path || !fmt || !data || !len) {
+        if (err && errsz)
+            snprintf(err, errsz, "没有可发送的内容");
+        return -1;
+    }
 
     char uri[128];
-    snprintf(uri, sizeof uri, "ipp://%s:631%s", ip, path);
+    snprintf(uri, sizeof uri, "ipp://%s:%d%s", ip, kp_ipp_port(), path);
 
-    uint8_t hdr[2048];
-    size_t hlen = build_print_job(hdr, uri, fmt, copies, duplex);
-
-    uint8_t *body = malloc(hlen + len);
-    if (!body) {
-        if (err && errsz) snprintf(err, errsz, "内存不足");
-        return -1;
-    }
-    memcpy(body, hdr, hlen);
-    memcpy(body + hlen, data, len);
-
-    http_resp_t r;
-    memset(&r, 0, sizeof r);
-    int cr = http_post(ip, 631, path, body, hlen + len, NULL, 8000, &r);
-    if (cr != 0) {
-        free(body);
-        /* -1 连不上，一个字节都没发；其余情况作业可能已经进了设备。 */
-        if (ipp_status)
-            *ipp_status = (cr == -1) ? -1 : -2;
+    http_t *http = kp_http_connect(ip, 8000);
+    if (!http) {
         if (err && errsz)
-            snprintf(err, errsz, cr == -1 ? "无法连接 631" : "631 已发出，没有回执");
+            snprintf(err, errsz, "无法连接 631");
         return -1;
     }
 
-    if (r.status == 401 && r.www_auth[0]) {
-        char auth[768];
-        if (build_digest_auth(r.www_auth, path, auth, sizeof auth) == 0) {
-            kp_buf_free(&r.body);
-            memset(&r, 0, sizeof r);
-            cr = http_post(ip, 631, path, body, hlen + len, auth, 8000, &r);
-            if (cr != 0) {
-                free(body);
-                if (ipp_status)
-                    *ipp_status = (cr == -1) ? -1 : -2;
-                if (err && errsz)
-                    snprintf(err, errsz,
-                             cr == -1 ? "无法连接 631" : "631 已发出，没有回执");
-                return -1;
-            }
-        }
+    ipp_t *req = ippNewRequest(IPP_OP_PRINT_JOB);
+    if (!req) {
+        httpClose(http);
+        if (err && errsz)
+            snprintf(err, errsz, "内存不足");
+        return -1;
     }
-    free(body);
+    ippSetVersion(req, 1, 1);
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri);
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name",
+                 NULL, "mikuprint");
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME, "job-name", NULL, "mikuprint");
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_MIMETYPE, "document-format",
+                 NULL, fmt);
+    ippAddInteger(req, IPP_TAG_JOB, IPP_TAG_INTEGER, "copies",
+                  copies > 0 ? copies : 1);
+    ippAddString(req, IPP_TAG_JOB, IPP_TAG_KEYWORD, "sides", NULL,
+                 duplex ? "two-sided-long-edge" : "one-sided");
 
-    int rc = -1;
-    if (r.status == 200 && r.body.p && r.body.len >= 8) {
-        const uint8_t *p = (const uint8_t *)r.body.p;
-        uint16_t st = rd16(p + 2);
-        if (st == 0x0000) {
-            rc = 0;
-        } else {
-            if (ipp_status)
-                *ipp_status = (int)st;
-            if (err && errsz)
-                snprintf(err, errsz, "IPP 状态 0x%04x", st);
+    ipp_t *resp = NULL;
+    http_status_t hs = HTTP_STATUS_ERROR;
+    size_t total = ippLength(req) + len;
+
+    for (int attempt = 0; attempt < 4 && !resp; attempt++) {
+        hs = cupsSendRequest(http, req, path, total);
+        if (getenv("KP_DEBUG"))
+            fprintf(stderr, "[print] send hs=%d state=%d\n", (int)hs,
+                    (int)ippGetState(req));
+        if (hs == HTTP_STATUS_CONTINUE || hs == HTTP_STATUS_OK) {
+            if (ippGetState(req) == IPP_STATE_DATA) {
+                hs = cupsWriteRequestData(http, (const char *)data, len);
+                if (getenv("KP_DEBUG"))
+                    fprintf(stderr, "[print] write hs=%d\n", (int)hs);
+                if (hs != HTTP_STATUS_CONTINUE)
+                    break;
+            }
+            resp = cupsGetResponse(http, path);
+            if (getenv("KP_DEBUG"))
+                fprintf(stderr, "[print] resp=%p status=%d err=%s\n",
+                        (void *)resp, (int)httpGetStatus(http),
+                        cupsLastErrorString());
         }
-    } else if (err && errsz) {
-        snprintf(err, errsz, "HTTP %d", r.status);
+        hs = httpGetStatus(http);
+        if (resp)
+            break;
+        if (hs == HTTP_STATUS_UNAUTHORIZED && attempt < 2)
+            continue;
+        if (hs != HTTP_STATUS_ERROR && hs < HTTP_STATUS_BAD_REQUEST)
+            continue;
+        break;
     }
-    kp_buf_free(&r.body);
-    return rc;
+    ippDelete(req);
+
+    if (!resp) {
+        int hs2 = (int)httpGetStatus(http);
+        httpClose(http);
+        if (hs2 >= 400) {
+            if (err && errsz)
+                snprintf(err, errsz, "HTTP %d", hs2);
+            /* Explicit HTTP 4xx rejection: caller may try the next format. */
+            return -1;
+        }
+        if (ipp_status)
+            *ipp_status = -2;
+        if (err && errsz)
+            snprintf(err, errsz, "631 已发出，没有回执");
+        return -1;
+    }
+
+    ipp_status_t st = ippGetStatusCode(resp);
+    ippDelete(resp);
+    httpClose(http);
+
+    if (st == IPP_STATUS_OK)
+        return 0;
+    if (ipp_status)
+        *ipp_status = (int)st;
+    if (err && errsz)
+        snprintf(err, errsz, "IPP 状态 0x%04x", (unsigned)st);
+    return -1;
 }
