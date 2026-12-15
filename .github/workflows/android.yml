@@ -89,6 +89,30 @@ jobs:
               tesseract=no HAVE_OBJCOPY=no USE_SYSTEM_LIBS=no \
               XCFLAGS="$MUPDF_XCFLAGS" \
               CC="$CLANG" CXX="$CLANGXX" AR=ar RANLIB=ranlib
+            WPRINT_OUT="$PWD/build/wprint-$ABI"
+            mkdir -p "$WPRINT_OUT"
+            WPRINT_INC="-Icore/include -Icore/src \
+              -Icore/third_party/wprint -Icore/third_party/wprint/include \
+              -Icore/third_party/wprint/ipphelper -Icore/third_party/wprint/plugins \
+              -Icore/third_party/wprint/plugins/genPCLm/inc \
+              -Icore/third_party/cups -Icore/third_party/cups/cups \
+              -Icore/third_party/mupdf/include \
+              -Icore/third_party/mupdf/thirdparty/libjpeg \
+              -Icore/third_party/mupdf/scripts/libjpeg"
+            WPRINT_CF="-O2 -g0 -fPIC -D_GNU_SOURCE -DINCLUDE_PDF=1 -pthread \
+              -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers \
+              -Wno-format -Wno-missing-braces -Wno-deprecated-declarations $WPRINT_INC"
+            for f in core/third_party/wprint/*.c \
+                     core/third_party/wprint/lib/*.c \
+                     core/third_party/wprint/ipphelper/*.c \
+                     core/third_party/wprint/plugins/*.c; do
+              "$CLANG" -std=gnu11 $WPRINT_CF -c "$f" -o "$WPRINT_OUT/$(basename "${f%.c}").o"
+            done
+            for f in core/third_party/wprint/plugins/*.cpp \
+                     core/third_party/wprint/plugins/genPCLm/src/*.cpp; do
+              "$CLANGXX" -std=gnu++11 -fno-exceptions -fno-rtti $WPRINT_CF \
+                -c "$f" -o "$WPRINT_OUT/$(basename "${f%.cpp}").o"
+            done
             mkdir -p "app/android/app/src/main/jniLibs/$ABI"
             "$CLANG" -shared -fPIC -O2 -g0 -std=gnu11 -pthread -D_GNU_SOURCE \
               -D_CUPS_SOURCE \
@@ -97,6 +121,7 @@ jobs:
               -Icore/third_party/mupdf/include \
               -o "app/android/app/src/main/jniLibs/$ABI/libmikuprint.so" \
               core/src/*.c core/third_party/cups/cups/*.c \
+              "$WPRINT_OUT"/*.o \
               "$MUPDF_OUT/libmupdf.a" "$MUPDF_OUT/libmupdf-third.a" \
               -lm -llog
             ls -lh "app/android/app/src/main/jniLibs/$ABI/"
