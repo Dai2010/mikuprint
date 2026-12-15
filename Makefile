@@ -13,20 +13,28 @@ endif
 SRC := $(wildcard core/src/*.c)
 OBJ := $(SRC:.c=.o)
 HDR := core/include/mikuprint.h core/src/kp_internal.h
+CUPS_DIR := core/third_party/cups
+CUPS_SRC := $(wildcard $(CUPS_DIR)/cups/*.c)
+CUPS_OBJ := $(patsubst $(CUPS_DIR)/cups/%.c,build/cups/%.o,$(CUPS_SRC))
+CUPS_CFLAGS := -std=gnu11 -O2 -g0 -fPIC -D_GNU_SOURCE -D_CUPS_SOURCE -pthread \
+	-I$(CUPS_DIR) -I$(CUPS_DIR)/cups
 
 all: build/libmikuprint.a build/libmikuprint.so build/kpcli
 
-build:
-	mkdir -p build
+build build/cups:
+	mkdir -p $@
 
-build/libmikuprint.a: $(OBJ) | build
-	ar rcs $@ $(OBJ)
+build/cups/%.o: $(CUPS_DIR)/cups/%.c | build/cups
+	$(CC) $(CUPS_CFLAGS) -c -o $@ $<
 
-build/libmikuprint.so: $(SRC) $(HDR) | build
-	$(CC) $(CFLAGS) -fPIC -shared -o $@ $(SRC)
+build/libmikuprint.a: $(OBJ) $(CUPS_OBJ) | build
+	ar rcs $@ $(OBJ) $(CUPS_OBJ)
 
-build/kpcli: cli/kpcli.c $(SRC) $(HDR) | build
-	$(CC) $(CFLAGS) -Icore/include -Icore/src -o $@ cli/kpcli.c $(SRC) $(LDFLAGS)
+build/libmikuprint.so: $(OBJ) $(CUPS_OBJ) | build
+	$(CC) $(CFLAGS) -shared -o $@ $(OBJ) $(CUPS_OBJ) $(LDFLAGS)
+
+build/kpcli: cli/kpcli.c $(OBJ) $(CUPS_OBJ) $(HDR) | build
+	$(CC) $(CFLAGS) -Icore/include -Icore/src -o $@ cli/kpcli.c $(OBJ) $(CUPS_OBJ) $(LDFLAGS)
 
 %.o: %.c $(HDR)
 	$(CC) $(CFLAGS) -fPIC -Icore/include -Icore/src -c -o $@ $<

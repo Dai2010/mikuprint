@@ -63,16 +63,30 @@ jobs:
           sed -i 's/compileSdkVersion 34/compileSdkVersion 36/' app/build.gradle.kts || true
           grep -n "compileSdk" app/build.gradle.kts
 
-      - name: Build core for arm64-v8a
+      - name: Build core (embedded libcups)
+        env:
+          # 后续加 armeabi-v7a / x86 / x86_64 只需改这里
+          ANDROID_ABIS: arm64-v8a
         run: |
           NDK=$(ls -d "$ANDROID_SDK_ROOT"/ndk/* | sort -V | tail -1)
-          CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
-          mkdir -p app/android/app/src/main/jniLibs/arm64-v8a
-          "$CLANG" -shared -fPIC -O2 -std=c11 -pthread \
-            -Icore/include \
-            -o app/android/app/src/main/jniLibs/arm64-v8a/libmikuprint.so \
-            core/src/*.c
-          ls -lh app/android/app/src/main/jniLibs/arm64-v8a/
+          for ABI in $ANDROID_ABIS; do
+            case "$ABI" in
+              arm64-v8a)   TARGET=aarch64-linux-android24 ;;
+              armeabi-v7a) TARGET=armv7a-linux-androideabi24 ;;
+              x86)         TARGET=i686-linux-android24 ;;
+              x86_64)      TARGET=x86_64-linux-android24 ;;
+              *) echo "unknown ABI: $ABI" >&2; exit 1 ;;
+            esac
+            CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/$TARGET-clang"
+            mkdir -p "app/android/app/src/main/jniLibs/$ABI"
+            "$CLANG" -shared -fPIC -O2 -g0 -std=gnu11 -pthread -D_GNU_SOURCE \
+              -D_CUPS_SOURCE \
+              -Icore/include -Icore/src \
+              -Icore/third_party/cups -Icore/third_party/cups/cups \
+              -o "app/android/app/src/main/jniLibs/$ABI/libmikuprint.so" \
+              core/src/*.c core/third_party/cups/cups/*.c
+            ls -lh "app/android/app/src/main/jniLibs/$ABI/"
+          done
 
       # Maven Central 对 CI 出口常常 429，换镜像再拉依赖。
       # 只改 settings 层的仓库，项目级仓库会被 PREFER_SETTINGS 拒绝。
