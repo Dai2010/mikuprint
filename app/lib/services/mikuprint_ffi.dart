@@ -1022,7 +1022,7 @@ void _scanWorkerEntry(List<Object?> args) {
     );
     final items = <Map<String, Object?>>[];
     for (var i = 0; i < n && i < max; i++) {
-      items.add(_deviceToMap(arr[i].ref));
+      items.add(_deviceToMap(arr[i]));
     }
     port.send(<String, Object?>{'type': 'done', 'items': items});
   } catch (e) {
