@@ -3,13 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/paper.dart';
-import '../models/print_options.dart';
 import '../models/printer_device.dart';
 import '../services/app_settings.dart';
 import '../services/mikuprint_ffi.dart';
-import '../services/print_trace.dart';
 import '../services/printer_store.dart';
 import '../theme/app_theme.dart';
+import '../widgets/brand.dart';
+import 'app_settings_page.dart';
+import 'device_profile_page.dart';
 import 'device_select_page.dart';
 import 'print_page.dart';
 import 'scan_page.dart';
@@ -150,10 +151,10 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     if (action == 'detail') {
-      await showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        builder: (_) => DeviceProfileSheet(profile: dev, showUseButton: false),
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => DeviceProfilePage(profile: dev, showUseButton: false),
+        ),
       );
       return;
     }
@@ -229,172 +230,13 @@ class _HomePageState extends State<HomePage> {
     if (mounted) _refreshActive();
   }
 
-  /// 设置：只放「新任务默认值」与版本，别把打印页里的逐次选项搬上来。
   Future<void> _openSettings() async {
-    var s = await AppSettings.load();
-    await PrintTrace.ensureLoaded();
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const AppSettingsPage()),
+    );
     if (!mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) {
-          Future<void> update(AppSettings next) async {
-            setSheet(() => s = next);
-            if (mounted) setState(() => _defaultPaper = next.paper);
-            await AppSettings.save(next);
-          }
-
-          return SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('设置', style: TextStyle(fontSize: 17)),
-                  const SizedBox(height: 16),
-                  const Text('默认纸型',
-                      style: TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: PaperSize.values.map((p) {
-                      return ChoiceChip(
-                        label: Text(p.label),
-                        selected: s.paper == p,
-                        onSelected: (_) => update(s.copyWith(paper: p)),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('默认色彩',
-                      style: TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
-                  const SizedBox(height: 8),
-                  SegmentedButton<ColorMode>(
-                    segments: const [
-                      ButtonSegment(value: ColorMode.mono, label: Text('黑白')),
-                      ButtonSegment(value: ColorMode.color, label: Text('彩色')),
-                    ],
-                    selected: {s.color},
-                    onSelectionChanged: (v) => update(s.copyWith(color: v.first)),
-                  ),
-                  const SizedBox(height: 22),
-                  const Divider(height: 1),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: const Text('诊断日志', style: TextStyle(fontSize: 14)),
-                    subtitle: const Text('记录打印过程，便于排查',
-                        style: TextStyle(fontSize: 11, color: MikuColors.textSecondary)),
-                    value: PrintTrace.enabled,
-                    onChanged: (v) async {
-                      await PrintTrace.setEnabled(v);
-                      setSheet(() {});
-                    },
-                  ),
-                  if (PrintTrace.enabled)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton(
-                        onPressed: () => _openTrace(ctx),
-                        child: const Text('查看日志'),
-                      ),
-                    ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'mikuprint $kAppVersion · GPL-3.0',
-                          style: const TextStyle(
-                              fontSize: 12, color: MikuColors.textSecondary),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () => _openNotices(ctx),
-                        child: const Text('第三方许可'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  /// 查看内嵌的第三方声明与主要许可证全文。
-  Future<void> _openNotices(BuildContext parent) async {
-    String text;
-    try {
-      text = await rootBundle
-          .loadString('assets/licenses/THIRD_PARTY_NOTICES.md');
-    } catch (_) {
-      text = '未能读取第三方声明';
-    }
-    if (!parent.mounted) return;
-    await showDialog<void>(
-      context: parent,
-      builder: (ctx) => AlertDialog(
-        title: const Text('第三方许可', style: TextStyle(fontSize: 16)),
-        content: SizedBox(
-          width: double.maxFinite,
-          height: 360,
-          child: SingleChildScrollView(
-            child: SelectableText(
-              text,
-              style: const TextStyle(fontSize: 11, height: 1.4),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 查看 / 复制诊断日志。
-  Future<void> _openTrace(BuildContext parent) async {
-    final lines = await PrintTrace.tail(60);
-    if (!parent.mounted) return;
-    await showDialog<void>(
-      context: parent,
-      builder: (ctx) => AlertDialog(
-        title: const Text('诊断日志', style: TextStyle(fontSize: 16)),
-        content: SizedBox(
-          width: double.maxFinite,
-          height: 320,
-          child: SingleChildScrollView(
-            child: SelectableText(
-              lines.isEmpty ? '还没有记录' : lines.join('\n'),
-              style: const TextStyle(fontSize: 11, fontFamily: 'monospace', height: 1.4),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: lines.isEmpty
-                ? null
-                : () async {
-                    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
-                    if (ctx.mounted) Navigator.of(ctx).pop();
-                  },
-            child: const Text('复制'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
-    );
+    final s = await AppSettings.load();
+    if (mounted) setState(() => _defaultPaper = s.paper);
   }
 
   @override
@@ -402,7 +244,7 @@ class _HomePageState extends State<HomePage> {
     final width = MediaQuery.sizeOf(context).width;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('首页'),
+        title: const MikuWordmark(),
         actions: [
           IconButton(
             tooltip: '刷新状态',
@@ -493,30 +335,42 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildCapabilityChips(PrinterProfile p) {
-    final chips = <String>[
-      p.protocolLabel,
-      p.colorLabel,
-      if (p.duplex != DuplexCapability.unknown) p.duplexLabel,
-      _defaultPaper.label,
-    ];
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      alignment: WrapAlignment.center,
-      children: chips.map((t) {
-        return Container(
+    Widget chip(String text, {bool accent = false}) => Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(
             color: MikuColors.surfaceElevated,
             borderRadius: BorderRadius.circular(MikuRadius.sm),
             border: Border.all(color: MikuColors.divider),
           ),
-          child: Text(
-            t,
-            style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (accent) ...[
+                Container(
+                  width: 5,
+                  height: 5,
+                  decoration: const BoxDecoration(
+                    color: MikuColors.accentMagenta,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Text(text,
+                  style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary)),
+            ],
           ),
         );
-      }).toList(),
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      alignment: WrapAlignment.center,
+      children: [
+        chip(p.protocolLabel),
+        chip(p.colorLabel, accent: p.color == ColorCapability.color),
+        if (p.duplex != DuplexCapability.unknown) chip(p.duplexLabel),
+        chip(_defaultPaper.label),
+      ],
     );
   }
 
@@ -557,9 +411,11 @@ class _HomePageState extends State<HomePage> {
             final d = _devices[i];
             return _PrinterCard(
               device: d,
+              index: i,
               selected: i == _active,
               onTap: () {
                 if (_active != i) {
+                  HapticFeedback.selectionClick();
                   setState(() => _active = i);
                   _saveActive();
                   _refreshActive();
@@ -577,6 +433,7 @@ class _HomePageState extends State<HomePage> {
 
 class _PrinterCard extends StatelessWidget {
   final PrinterProfile device;
+  final int index;
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
@@ -584,6 +441,7 @@ class _PrinterCard extends StatelessWidget {
 
   const _PrinterCard({
     required this.device,
+    required this.index,
     required this.selected,
     required this.onTap,
     required this.onLongPress,
@@ -592,6 +450,7 @@ class _PrinterCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final color = stateColor(device.runState);
     return InkWell(
       onTap: onTap,
       onLongPress: onLongPress,
@@ -615,82 +474,99 @@ class _PrinterCard extends StatelessWidget {
                 ]
               : null,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Stack(
           children: [
-            Row(
-              children: [
-                Icon(Icons.print,
-                    size: 30,
-                    color: selected ? MikuColors.primary : Colors.white38),
-                const Spacer(),
-                if (device.hasScanner)
-                  const Icon(Icons.document_scanner_outlined,
-                      size: 16, color: MikuColors.textSecondary),
-                PopupMenuButton<String>(
-                  tooltip: '更多',
-                  padding: EdgeInsets.zero,
-                  iconSize: 18,
-                  icon: const Icon(Icons.more_horiz, color: MikuColors.textSecondary),
-                  onSelected: onMenu,
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'detail', child: Text('查看能力详情')),
-                    PopupMenuItem(value: 'reprobe', child: Text('重新探测')),
-                    PopupMenuItem(
-                      value: 'remove',
-                      child: Text('移除打印机', style: TextStyle(color: MikuColors.danger)),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            const Spacer(),
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
+            Positioned(
+              right: 6,
+              bottom: 2,
               child: Text(
-                device.displayName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                (index + 1).toString().padLeft(2, '0'),
                 style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: selected ? Colors.white : Colors.white70,
+                  fontSize: 46,
+                  fontWeight: FontWeight.w800,
+                  height: 1,
+                  color: Colors.white.withOpacity(0.09),
+                  fontFeatures: MikuText.tabular,
                 ),
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              device.ip,
-              style: TextStyle(
-                fontSize: 12,
-                color: selected
-                    ? MikuColors.textSecondary
-                    : MikuColors.textSecondary.withOpacity(0.7),
-              ),
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                Icon(
-                  stateIcon(device.runState),
-                  size: 13,
-                  color: stateColor(device.runState)
-                      .withOpacity(selected ? 1 : 0.7),
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    device.runState,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: stateColor(device.runState)
-                          .withOpacity(selected ? 1 : 0.7),
+            Positioned.fill(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.print,
+                          size: 30,
+                          color: selected ? MikuColors.primary : Colors.white38),
+                      const Spacer(),
+                      if (device.hasScanner)
+                        const Icon(Icons.document_scanner_outlined,
+                            size: 16, color: MikuColors.textSecondary),
+                      PopupMenuButton<String>(
+                        tooltip: '更多',
+                        padding: EdgeInsets.zero,
+                        iconSize: 18,
+                        icon: const Icon(Icons.more_horiz,
+                            color: MikuColors.textSecondary),
+                        onSelected: onMenu,
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'detail', child: Text('查看能力详情')),
+                          PopupMenuItem(value: 'reprobe', child: Text('重新探测')),
+                          PopupMenuItem(
+                            value: 'remove',
+                            child: Text('移除打印机',
+                                style: TextStyle(color: MikuColors.danger)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Text(
+                      device.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: selected ? Colors.white : Colors.white70,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 4),
+                  Text(
+                    device.ip,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: selected
+                          ? MikuColors.textSecondary
+                          : MikuColors.textSecondary.withOpacity(0.7),
+                      fontFeatures: MikuText.tabular,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      RunStateIndicator(state: device.runState, size: 13),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          device.runState,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: color.withOpacity(selected ? 1 : 0.7),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -768,16 +644,13 @@ class _MainEntry extends StatelessWidget {
         ),
         child: Column(
           children: [
-            SizedBox(
-              height: 92,
-              child: Image.asset(
-                asset,
-                fit: BoxFit.contain,
-                errorBuilder: (_, __, ___) => Icon(
-                  fallback,
-                  size: 64,
-                  color: enabled ? MikuColors.primary : Colors.white24,
-                ),
+            Opacity(
+              opacity: enabled ? 1 : 0.35,
+              child: StageImage(
+                asset: asset,
+                height: 92,
+                width: 140,
+                fallback: fallback,
               ),
             ),
             const SizedBox(height: 12),
@@ -796,24 +669,6 @@ class _MainEntry extends StatelessWidget {
 }
 
 
-IconData stateIcon(String state) {
-  if (state == '正在打印') return Icons.print;
-  if (state == '空闲') return Icons.check_circle_outline;
-  if (state == '休眠') return Icons.bedtime_outlined;
-  if (state == '脱机') return Icons.link_off;
-  if (state == '未知') return Icons.help_outline;
-  return Icons.error_outline;
-}
-
-Color stateColor(String state) {
-  if (state == '正在打印') return MikuColors.primary;
-  if (state == '空闲') return MikuColors.ok;
-  if (state == '休眠') return MikuColors.textSecondary;
-  if (state == '未知') return MikuColors.textSecondary;
-  return MikuColors.warn;
-}
-
-
 /// 没有任何已保存的打印机时显示这一页，不给打印/扫描入口。
 class _Unconfigured extends StatelessWidget {
   final VoidCallback onAdd;
@@ -828,11 +683,10 @@ class _Unconfigured extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Image.asset(
-              'assets/icons/scanning_lan.png',
+            const StageImage(
+              asset: 'assets/icons/scanning_lan.png',
               height: 160,
-              errorBuilder: (_, __, ___) => Icon(Icons.print_outlined,
-                  size: 120, color: Colors.white.withOpacity(0.25)),
+              fallback: Icons.print_outlined,
             ),
             const SizedBox(height: 22),
             const Text('未配置打印机', style: TextStyle(fontSize: 17)),

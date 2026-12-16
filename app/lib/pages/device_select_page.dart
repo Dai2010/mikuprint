@@ -9,6 +9,8 @@ import '../models/scanner_caps.dart';
 import '../services/mikuprint_ffi.dart';
 import '../services/network_guard.dart';
 import '../theme/app_theme.dart';
+import '../widgets/brand.dart';
+import 'device_profile_page.dart';
 
 /// 设备页：空态 / 列表 / 扫描中 / 探测结果。
 class DeviceSelectPage extends StatefulWidget {
@@ -247,7 +249,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     );
 
     setState(() => _phase = _Phase.idle);
-    await _showProfileSheet(profile, caps);
+    await _showProfilePage(profile, caps);
   }
 
   Future<void> _manualIp() async {
@@ -307,7 +309,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     if (!mounted) return;
     _setStep(1, StepStatus.done);
     setState(() => _phase = _Phase.idle);
-    await _showProfileSheet(profile, caps);
+    await _showProfilePage(profile, caps);
   }
 
   String _capsSummary(ScannerCaps c) {
@@ -326,11 +328,11 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     });
   }
 
-  Future<void> _showProfileSheet(PrinterProfile p, [ScannerCaps? caps]) async {
-    final use = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => DeviceProfileSheet(profile: p, scanner: caps),
+  Future<void> _showProfilePage(PrinterProfile p, [ScannerCaps? caps]) async {
+    final use = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => DeviceProfilePage(profile: p, scanner: caps),
+      ),
     );
     if (use == true && mounted) {
       Navigator.of(context).pop(p);
@@ -406,12 +408,14 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Image.asset('assets/icons/scanning_lan.png',
-                      height: 160,
-                      errorBuilder: (_, __, ___) => const SizedBox(height: 160)),
-                  const SizedBox(height: 18),
-                  const CircularProgressIndicator(color: MikuColors.primary),
-                  const SizedBox(height: 14),
+                  const StageImage(
+                    asset: 'assets/icons/scanning_lan.png',
+                    height: 160,
+                    fallback: Icons.print_outlined,
+                  ),
+                  const SizedBox(height: 10),
+                  const LanPulse(size: 56),
+                  const SizedBox(height: 10),
                   Text(_scanFound > 0
                       ? '正在扫描局域网… 已发现 $_scanFound 台'
                       : '正在扫描局域网…'),
@@ -514,11 +518,10 @@ class _EmptyState extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Image.asset(
-              'assets/icons/scanning_lan.png',
+            const StageImage(
+              asset: 'assets/icons/scanning_lan.png',
               height: 160,
-              errorBuilder: (_, __, ___) => Icon(Icons.print_outlined,
-                  size: 110, color: Colors.white.withOpacity(0.25)),
+              fallback: Icons.print_outlined,
             ),
             const SizedBox(height: 22),
             const Text('未配置打印机', style: TextStyle(fontSize: 17)),
@@ -595,10 +598,10 @@ class _StepPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Center(
-            child: Image.asset(
-              failed ? 'assets/icons/failed.png' : 'assets/icons/probing.png',
+            child: StageImage(
+              asset: failed ? 'assets/icons/failed.png' : 'assets/icons/probing.png',
               height: 92,
-              errorBuilder: (_, __, ___) => const SizedBox(height: 92),
+              fallback: failed ? Icons.error_outline : Icons.search,
             ),
           ),
           const SizedBox(height: 10),
@@ -676,11 +679,10 @@ class _ScanFailedState extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Image.asset(
-            'assets/icons/failed.png',
+          const StageImage(
+            asset: 'assets/icons/failed.png',
             height: 150,
-            errorBuilder: (_, __, ___) => const Icon(Icons.error_outline,
-                size: 96, color: MikuColors.danger),
+            fallback: Icons.error_outline,
           ),
           const SizedBox(height: 26),
           Text(
@@ -755,7 +757,11 @@ class _DeviceTile extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     detail,
-                    style: const TextStyle(fontSize: 13, color: MikuColors.textSecondary),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: MikuColors.textSecondary,
+                      fontFeatures: MikuText.tabular,
+                    ),
                   ),
                   if (hasScanner) ...[
                     const SizedBox(height: 8),
@@ -786,101 +792,6 @@ class _DeviceTile extends StatelessWidget {
             const Icon(Icons.chevron_right, color: MikuColors.textSecondary),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class DeviceProfileSheet extends StatelessWidget {
-  final PrinterProfile profile;
-  final ScannerCaps? scanner;
-  final bool showUseButton;
-
-  const DeviceProfileSheet({
-    super.key,
-    required this.profile,
-    this.scanner,
-    this.showUseButton = true,
-  });
-
-  String get _scannerLabel {
-    final s = scanner;
-    if (s == null) return '支持扫描';
-    final parts = <String>[
-      if (s.hasPlaten) '平板',
-      if (s.hasAdfSimplex) '送稿器',
-      if (s.hasAdfDuplex) '送稿器双面',
-    ];
-    final r = s.resolutions;
-    if (r.isNotEmpty) {
-      parts.add(r.length == 1 ? '${r.first} dpi' : '${r.first}–${r.last} dpi');
-    }
-    return parts.isEmpty ? '支持扫描' : parts.join(' · ');
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(profile.displayName, style: const TextStyle(fontSize: 18)),
-            const SizedBox(height: 4),
-            Text(profile.ip, style: const TextStyle(color: MikuColors.textSecondary)),
-            const SizedBox(height: 18),
-            _Row(label: '协议', value: profile.protocolLabel),
-            _Row(label: '首选通道', value: profile.preferredLabel),
-            _Row(label: '支持格式', value: profile.formatLabel),
-            if (profile.mediaSizes.isNotEmpty)
-              _Row(label: '纸张', value: profile.mediaSizes.take(4).join(' / ')),
-            if (profile.resolutions.isNotEmpty)
-              _Row(
-                  label: '分辨率',
-                  value: '${profile.resolutions.join(' / ')} dpi'),
-            _Row(label: '双面', value: profile.duplexLabel),
-            _Row(label: '色彩', value: profile.colorLabel),
-            if (profile.hasScanner) _Row(label: '扫描', value: _scannerLabel),
-            _Row(label: '状态', value: profile.runState),
-            if (profile.status.isNotEmpty && !profile.status.startsWith('none'))
-              _Row(label: '详情', value: profile.status),
-            const SizedBox(height: 18),
-            if (showUseButton)
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: () => Navigator.of(context).pop(true),
-                  child: const Text('使用此设备'),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _Row extends StatelessWidget {
-  final String label;
-  final String value;
-
-  const _Row({required this.label, required this.value});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 84,
-            child: Text(label, style: const TextStyle(color: MikuColors.textSecondary, fontSize: 13)),
-          ),
-          Expanded(child: Text(value, style: const TextStyle(fontSize: 13))),
-        ],
       ),
     );
   }

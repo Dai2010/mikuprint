@@ -1,9 +1,12 @@
+import 'dart:ui' show FontFeature;
+
 import 'package:flutter/material.dart';
 
 /// 初音应援色 #39C5BB 作为高亮色，配套的深色底与卡片都往青绿偏。
 class MikuColors {
   static const primary = Color(0xFF39C5BB);
   static const primaryDim = Color(0xFF2A8F88);
+  static const accentMagenta = Color(0xFFE12885);
 
   static const bg = Color(0xFF000000);
   static const appBar = Color(0xFF10302F);
@@ -24,6 +27,10 @@ class MikuRadius {
   static const double input = 10;
   static const double md = 12;
   static const double lg = 16;
+}
+
+class MikuText {
+  static const tabular = <FontFeature>[FontFeature.tabularFigures()];
 }
 
 /// 按窗口宽度分档，不看设备类型。

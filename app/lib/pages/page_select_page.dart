@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/page_range.dart';
 import '../theme/app_theme.dart';
@@ -30,10 +31,15 @@ class PageSelectPage extends StatefulWidget {
 class _PageSelectPageState extends State<PageSelectPage> {
   late Set<int> _sel = {...widget.initial};
 
-  void _selectAll() =>
-      setState(() => _sel = List.generate(widget.pageCount, (i) => i + 1).toSet());
+  void _selectAll() {
+    HapticFeedback.selectionClick();
+    setState(() => _sel = List.generate(widget.pageCount, (i) => i + 1).toSet());
+  }
 
-  void _selectNone() => setState(_sel.clear);
+  void _selectNone() {
+    HapticFeedback.selectionClick();
+    setState(_sel.clear);
+  }
 
   Future<void> _askRange() async {
     final ctrl = TextEditingController();
@@ -145,7 +151,10 @@ class _PageSelectPageState extends State<PageSelectPage> {
                 children: [
                   Text('已选 ${_sel.length}/${widget.pageCount}',
                       style: const TextStyle(
-                          fontSize: 13, color: MikuColors.textSecondary)),
+                        fontSize: 13,
+                        color: MikuColors.textSecondary,
+                        fontFeatures: MikuText.tabular,
+                      )),
                   const Spacer(),
                   OutlinedButton.icon(
                     onPressed: _selectAll,
@@ -193,9 +202,12 @@ class _PageSelectPageState extends State<PageSelectPage> {
                           widget.thumbs.putIfAbsent(n, () => widget.loadThumb(n));
                       return InkWell(
                         borderRadius: BorderRadius.circular(MikuRadius.sm),
-                        onTap: () => setState(() {
-                          on ? _sel.remove(n) : _sel.add(n);
-                        }),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            on ? _sel.remove(n) : _sel.add(n);
+                          });
+                        },
                         child: Container(
                           decoration: BoxDecoration(
                             color: Colors.white,
@@ -259,7 +271,10 @@ class _PageSelectPageState extends State<PageSelectPage> {
                                   ),
                                   child: Text('$n',
                                       style: const TextStyle(
-                                          fontSize: 10, color: Colors.white)),
+                                        fontSize: 10,
+                                        color: Colors.white,
+                                        fontFeatures: MikuText.tabular,
+                                      )),
                                 ),
                               ),
                             ],

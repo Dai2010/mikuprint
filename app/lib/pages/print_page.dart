@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -17,8 +18,10 @@ import '../services/mikuprint_ffi.dart';
 import '../models/printer_device.dart';
 import '../services/duplex_planner.dart';
 import '../services/page_layout.dart';
-import 'page_select_page.dart';
 import '../theme/app_theme.dart';
+import 'diagnostics_page.dart';
+import 'page_select_page.dart';
+import 'print_settings_page.dart';
 
 /// 打印页：上面预览，中间打印机名，底部绿色长条。
 /// 右上角是「页面选择」和「设置」。
@@ -31,7 +34,7 @@ class PrintPage extends StatefulWidget {
   State<PrintPage> createState() => _PrintPageState();
 }
 
-class _PrintPageState extends State<PrintPage> {
+class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMixin {
   PdfDocument? _doc;
   String? _path;
   bool _isImage = false;
@@ -53,7 +56,7 @@ class _PrintPageState extends State<PrintPage> {
   bool _opening = false;
   int _previewSheetIndex = 0;
   bool _justSent = false;
-  Timer? _sentTimer;
+  late final AnimationController _doneCtrl;
   double _progress = 0;
   String _stage = '';
   String? _error;
@@ -64,6 +67,14 @@ class _PrintPageState extends State<PrintPage> {
   @override
   void initState() {
     super.initState();
+    _doneCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3200),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed && mounted) {
+          setState(() => _justSent = false);
+        }
+      });
     PrintTrace.ensureLoaded();
     AppSettings.load().then((s) {
       if (!mounted) return;
@@ -75,7 +86,7 @@ class _PrintPageState extends State<PrintPage> {
 
   @override
   void dispose() {
-    _sentTimer?.cancel();
+    _doneCtrl.dispose();
     disposeAll();
     _doc?.dispose();
     super.dispose();
@@ -225,149 +236,29 @@ class _PrintPageState extends State<PrintPage> {
   // ---------- 右侧：设置 ----------
 
   Future<void> _openSettings() async {
-    final supportsDuplex = widget.printer.duplex == DuplexCapability.supported;
-    final supportsColor = widget.printer.color == ColorCapability.color;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) {
-          void update(PrintOptions o) {
-            setSheet(() {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PrintSettingsPage(
+          printer: widget.printer,
+          initial: _opts,
+          selectedPages: _pagesToPrint,
+          onChanged: (o) {
+            if (!mounted) return;
+            setState(() {
               _opts = o;
               _previewSheetIndex = 0;
             });
-            setState(() {});
-          }
-
-          return SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('设置', style: TextStyle(fontSize: 17)),
-                  const SizedBox(height: 16),
-                  _label('纸型'),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: PaperSize.values.map((p) {
-                      final on = _opts.paper == p;
-                      return ChoiceChip(
-                        label: Text(p.label),
-                        selected: on,
-                        onSelected: (_) => update(_opts.copyWith(paper: p)),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 16),
-                  _label('色彩'),
-                  SegmentedButton<ColorMode>(
-                    segments: [
-                      const ButtonSegment(value: ColorMode.mono, label: Text('黑白')),
-                      ButtonSegment(
-                        value: ColorMode.color,
-                        label: const Text('彩色'),
-                        enabled: supportsColor,
-                      ),
-                    ],
-                    selected: {_opts.color},
-                    onSelectionChanged: (s) => update(_opts.copyWith(color: s.first)),
-                  ),
-                  const SizedBox(height: 16),
-                  _label('份数'),
-                  Row(
-                    children: [
-                      IconButton(
-                        onPressed: _opts.copies > 1
-                            ? () => update(_opts.copyWith(copies: _opts.copies - 1))
-                            : null,
-                        icon: const Icon(Icons.remove_circle_outline),
-                      ),
-                      Text('${_opts.copies} 份', style: const TextStyle(fontSize: 15)),
-                      IconButton(
-                        onPressed: _opts.copies < 99
-                            ? () => update(_opts.copyWith(copies: _opts.copies + 1))
-                            : null,
-                        icon: const Icon(Icons.add_circle_outline),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  _label('每面页数'),
-                  Wrap(
-                    spacing: 8,
-                    children: [1, 2, 4, 6, 9].map((n) {
-                      final on = _opts.pagesPerSheet == n;
-                      return ChoiceChip(
-                        label: Text('$n 页'),
-                        selected: on,
-                        onSelected: (_) => update(_opts.copyWith(
-                          pagesPerSheet: n,
-                          sides: n > 1 && _opts.sides == SidesMode.manualDuplex
-                              ? SidesMode.simplex
-                              : _opts.sides,
-                        )),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 16),
-                  _label('单双面'),
-                  SegmentedButton<SidesMode>(
-                    segments: supportsDuplex
-                        ? const [
-                            ButtonSegment(value: SidesMode.simplex, label: Text('单面')),
-                            ButtonSegment(value: SidesMode.autoDuplex, label: Text('自动双面')),
-                          ]
-                        : [
-                            const ButtonSegment(value: SidesMode.simplex, label: Text('单面')),
-                            ButtonSegment(
-                              value: SidesMode.manualDuplex,
-                              label: const Text('手动双面'),
-                              enabled: _opts.pagesPerSheet <= 1,
-                            ),
-                          ],
-                    selected: {
-                      supportsDuplex && _opts.sides == SidesMode.manualDuplex
-                          ? SidesMode.simplex
-                          : _opts.sides
-                    },
-                    onSelectionChanged: (s) => update(_opts.copyWith(sides: s.first)),
-                  ),
-                  if (!supportsDuplex && _opts.sides == SidesMode.manualDuplex) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      _manualHint(),
-                      style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
-        },
+          },
+        ),
       ),
     );
   }
-
-  String _manualHint() {
-    final plan = planManualDuplex(_pagesToPrint);
-    return plan.hint;
-  }
-
-  Widget _label(String s) => Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Text(s, style: const TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
-      );
 
   /// 底部进展长条。
 
   void _markSent() {
     if (!mounted) return;
-    _sentTimer?.cancel();
+    HapticFeedback.lightImpact();
     setState(() {
       _sending = false;
       _progress = 1;
@@ -375,12 +266,10 @@ class _PrintPageState extends State<PrintPage> {
       _error = null;
       _justSent = true;
     });
+    _doneCtrl.forward(from: 0);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('已发送'), duration: Duration(seconds: 2)),
     );
-    _sentTimer = Timer(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _justSent = false);
-    });
   }
 
   Future<void> _confirmManualFlip(List<int?> frontPass) async {
@@ -422,7 +311,8 @@ class _PrintPageState extends State<PrintPage> {
       return;
     }
 
-    _sentTimer?.cancel();
+    _doneCtrl.stop();
+    _doneCtrl.value = 0;
     setState(() {
       _sending = true;
       _progress = 0;
@@ -452,11 +342,14 @@ class _PrintPageState extends State<PrintPage> {
       await PrintTrace.log('总耗时=${clock.elapsedMilliseconds}ms');
       await PrintTrace.failure(e, st);
       if (!mounted) return;
+      _doneCtrl.stop();
+      _doneCtrl.value = 0;
       setState(() {
         _sending = false;
         _progress = 0;
         _stage = '失败';
         _error = '$e'.replaceFirst('Exception: ', '');
+        _justSent = false;
       });
     }
   }
@@ -976,7 +869,11 @@ class _PrintPageState extends State<PrintPage> {
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Text(
               '${idx + 1} / $count',
-              style: const TextStyle(fontSize: 12, color: Colors.white),
+              style: const TextStyle(
+                fontSize: 12,
+                color: Colors.white,
+                fontFeatures: MikuText.tabular,
+              ),
             ),
           ),
           _pagerButton(Icons.chevron_right, () {
@@ -998,93 +895,10 @@ class _PrintPageState extends State<PrintPage> {
     );
   }
 
-  /// 长按打印机那一行才进来。普通用户看不到，也就不会被这些字打扰。
+  /// 长按打印机那一行才进来。
   Future<void> _openDiagnostics() async {
-    await PrintTrace.ensureLoaded();
-    var lines = await PrintTrace.tail(40);
-    if (!mounted) return;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Text('诊断', style: TextStyle(fontSize: 16)),
-                    const Spacer(),
-                    Text('${lines.length} 行',
-                        style: const TextStyle(
-                            fontSize: 12, color: MikuColors.textSecondary)),
-                  ],
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: const Text('记录打印日志', style: TextStyle(fontSize: 14)),
-                  value: PrintTrace.enabled,
-                  onChanged: (v) async {
-                    await PrintTrace.setEnabled(v);
-                    final fresh = await PrintTrace.tail(40);
-                    setSheet(() => lines = fresh);
-                  },
-                ),
-                Container(
-                  width: double.infinity,
-                  constraints: const BoxConstraints(maxHeight: 240),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.35),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      lines.isEmpty
-                          ? (PrintTrace.enabled ? '还没有记录' : '日志未开启')
-                          : lines.join('\n'),
-                      style: const TextStyle(
-                          fontSize: 11, fontFamily: 'monospace', height: 1.45),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    TextButton(
-                      onPressed: lines.isEmpty
-                          ? null
-                          : () async {
-                              await Clipboard.setData(
-                                  ClipboardData(text: lines.join('\n')));
-                              if (ctx.mounted) Navigator.of(ctx).pop();
-                            },
-                      child: const Text('复制'),
-                    ),
-                    TextButton(
-                      onPressed: () async {
-                        await PrintTrace.clear();
-                        setSheet(() => lines = const []);
-                      },
-                      child: const Text('清空'),
-                    ),
-                    const Spacer(),
-                    TextButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      child: const Text('关闭'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const DiagnosticsPage()),
     );
   }
 
@@ -1136,7 +950,10 @@ class _PrintPageState extends State<PrintPage> {
                         child: Text(
                           '${_selected.length}/$_pageCount 页',
                           style: const TextStyle(
-                              fontSize: 12, color: MikuColors.primary),
+                            fontSize: 12,
+                            color: MikuColors.primary,
+                            fontFeatures: MikuText.tabular,
+                          ),
                         ),
                       ),
                     ),
@@ -1151,7 +968,10 @@ class _PrintPageState extends State<PrintPage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                          fontSize: 12, color: MikuColors.textSecondary),
+                        fontSize: 12,
+                        color: MikuColors.textSecondary,
+                        fontFeatures: MikuText.tabular,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -1181,56 +1001,155 @@ class _PrintPageState extends State<PrintPage> {
             onTap: enabled ? _submit : null,
             child: Container(
               height: 56,
-              alignment: Alignment.center,
-              child: _sending
-                  ? Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: LinearProgressIndicator(
-                            value: _progress == 0 ? null : _progress,
-                            minHeight: 4,
-                            backgroundColor: Colors.white24,
-                            color: Colors.white,
-                          ),
-                        ),
-                        Text(
-                          '$_stage ${(_progress * 100).round()}%',
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    )
-                  : _justSent
-                      ? const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.check_circle_outline,
-                                size: 20, color: Colors.white),
-                            SizedBox(width: 6),
-                            Text(
-                              '已发送',
-                              style: TextStyle(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (_sending)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: LinearProgressIndicator(
+                        value: _progress == 0 ? null : _progress,
+                        minHeight: 4,
+                        backgroundColor: Colors.white24,
+                        color: Colors.white,
+                      ),
+                    ),
+                  Center(
+                    child: _sending
+                        ? Text(
+                            '$_stage ${(_progress * 100).round()}%',
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: MikuText.tabular,
+                            ),
+                          )
+                        : _justSent
+                            ? const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.check_circle_outline,
+                                      size: 20, color: Colors.white),
+                                  SizedBox(width: 6),
+                                  Text(
+                                    '完成',
+                                    style: TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : Text(
+                                _path == null ? '选择文件后打印' : '打印',
+                                style: TextStyle(
                                   fontSize: 17,
                                   fontWeight: FontWeight.w600,
-                                  color: Colors.white),
-                            ),
-                          ],
-                        )
-                      : Text(
-                          _path == null ? '选择文件后打印' : '打印',
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w600,
-                            color: _path == null ? Colors.white38 : Colors.white,
+                                  color:
+                                      _path == null ? Colors.white38 : Colors.white,
+                                ),
+                              ),
+                  ),
+                  if (_justSent)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: AnimatedBuilder(
+                          animation: _doneCtrl,
+                          builder: (_, __) => CustomPaint(
+                            painter: _DoneWavePainter(_doneCtrl.value),
                           ),
                         ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+class _DoneWavePainter extends CustomPainter {
+  final double t;
+
+  const _DoneWavePainter(this.t);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const sweepEnd = 0.25;
+    const holdEnd = 0.875;
+    double opacity;
+    double frontFrac;
+    if (t <= sweepEnd) {
+      opacity = 1;
+      frontFrac = t / sweepEnd;
+    } else if (t <= holdEnd) {
+      opacity = 1;
+      frontFrac = 1;
+    } else {
+      opacity = 1 - (t - holdEnd) / (1 - holdEnd);
+      frontFrac = 1;
+    }
+    if (opacity <= 0) return;
+
+    final rect = Offset.zero & size;
+    final fillPaint = Paint()
+      ..shader = const LinearGradient(
+        colors: [Color(0xFF2F9F6F), MikuColors.primary, MikuColors.ok],
+      ).createShader(rect);
+
+    final front = size.width * frontFrac;
+    final edge = <Offset>[];
+    const steps = 28;
+    if (frontFrac < 1) {
+      for (var i = 0; i <= steps; i++) {
+        final f = i / steps;
+        final y = size.height * f;
+        final wobble =
+            math.sin(f * math.pi * 3 + t * math.pi * 10) * 6.0;
+        final x = (front + wobble).clamp(0.0, size.width).toDouble();
+        edge.add(Offset(x, y));
+      }
+    }
+
+    if (opacity < 1) {
+      canvas.saveLayer(rect, Paint()..color = Colors.white.withOpacity(opacity));
+    }
+    if (frontFrac >= 1) {
+      canvas.drawRect(rect, fillPaint);
+    } else {
+      final path = Path()..moveTo(0, 0);
+      for (final pt in edge) {
+        path.lineTo(pt.dx, pt.dy);
+      }
+      path.lineTo(0, size.height);
+      path.close();
+      canvas.drawPath(path, fillPaint);
+
+      final glow = Path()..moveTo(edge.first.dx, edge.first.dy);
+      for (var i = 1; i < edge.length; i++) {
+        glow.lineTo(edge[i].dx, edge[i].dy);
+      }
+      canvas.drawPath(
+        glow,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 10
+          ..strokeCap = StrokeCap.round
+          ..color = Colors.white.withOpacity(0.45)
+          ..maskFilter = ui.MaskFilter.blur(ui.BlurStyle.normal, 5),
+      );
+    }
+    if (opacity < 1) {
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DoneWavePainter oldDelegate) => oldDelegate.t != t;
 }

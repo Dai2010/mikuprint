@@ -1,12 +1,16 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/printer_device.dart';
 import '../models/scanner_caps.dart';
 import '../services/mikuprint_ffi.dart';
 import '../services/scan_store.dart';
 import '../theme/app_theme.dart';
+import '../widgets/brand.dart';
+import 'scan_export_page.dart';
+import 'scan_settings_page.dart';
 
 /// 扫描页：先扫进应用内部存储，页可以删、可以补扫，
 /// 最后导出成图片或合并成一个 PDF。
@@ -87,22 +91,28 @@ class _ScanPageState extends State<ScanPage> {
     });
   }
 
-  void _cycleSource() {
-    final list = _caps?.sources ?? const [];
-    if (list.length < 2) return;
-    setState(() => _source = list[(list.indexOf(_source) + 1) % list.length]);
-  }
-
-  void _cycleColor() {
-    final list = _caps?.colors ?? const [];
-    if (list.length < 2) return;
-    setState(() => _color = list[(list.indexOf(_color) + 1) % list.length]);
-  }
-
-  void _cycleDpi() {
-    final list = _caps?.resolutions ?? const [];
-    if (list.length < 2) return;
-    setState(() => _dpi = list[(list.indexOf(_dpi) + 1) % list.length]);
+  Future<void> _openScanSettings() async {
+    final caps = _caps;
+    if (caps == null || _busy) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ScanSettingsPage(
+          caps: caps,
+          initialSource: _source,
+          initialColor: _color,
+          initialDpi: _dpi,
+          onSourceChanged: (v) {
+            if (mounted) setState(() => _source = v);
+          },
+          onColorChanged: (v) {
+            if (mounted) setState(() => _color = v);
+          },
+          onDpiChanged: (v) {
+            if (mounted) setState(() => _dpi = v);
+          },
+        ),
+      ),
+    );
   }
 
   // ---------- 扫描 ----------
@@ -254,34 +264,9 @@ class _ScanPageState extends State<ScanPage> {
   // ---------- 导出 ----------
 
   Future<void> _export() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('导出 ${_pages.length} 页',
-                  style: const TextStyle(fontSize: 17)),
-              const SizedBox(height: 16),
-              _ExportTile(
-                icon: Icons.image_outlined,
-                title: '图片',
-                subtitle: '每页一张 JPEG，存到自选目录',
-                onTap: () => Navigator.of(ctx).pop('image'),
-              ),
-              const SizedBox(height: 10),
-              _ExportTile(
-                icon: Icons.picture_as_pdf_outlined,
-                title: 'PDF',
-                subtitle: _pages.length > 1 ? '多页合并成一个 PDF' : '存成一个 PDF',
-                onTap: () => Navigator.of(ctx).pop('pdf'),
-              ),
-            ],
-          ),
-        ),
+    final choice = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => ScanExportPage(pageCount: _pages.length),
       ),
     );
     if (choice == null || !mounted) return;
@@ -306,6 +291,7 @@ class _ScanPageState extends State<ScanPage> {
       _toast(result.error);
       return;
     }
+    HapticFeedback.lightImpact();
     _toast('已导出到 ${result.path}');
   }
 
@@ -339,6 +325,11 @@ class _ScanPageState extends State<ScanPage> {
         appBar: AppBar(
           title: const Text('扫描'),
           actions: [
+            IconButton(
+              tooltip: '扫描设置',
+              icon: const Icon(Icons.tune),
+              onPressed: (_caps == null || _busy) ? null : _openScanSettings,
+            ),
             if (_pages.isNotEmpty && !_busy)
               IconButton(
                 tooltip: '清空',
@@ -349,53 +340,12 @@ class _ScanPageState extends State<ScanPage> {
               ),
           ],
         ),
-        body: Column(
-          children: [
-            _buildOptions(),
-            Expanded(
-              child: _capsError != null
-                  ? _buildCapsError()
-                  : _pages.isEmpty
-                      ? _buildHint()
-                      : _buildGrid(),
-            ),
-          ],
-        ),
+        body: _capsError != null
+            ? _buildCapsError()
+            : _pages.isEmpty
+                ? _buildHint()
+                : _buildGrid(),
         bottomNavigationBar: _buildBar(),
-      ),
-    );
-  }
-
-  Widget _buildOptions() {
-    final caps = _caps;
-    final busy = _busy || _loadingCaps || caps == null;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      color: MikuColors.card,
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          _OptionChip(
-            icon: Icons.input,
-            label: _source.label,
-            enabled: !busy && (caps?.sources.length ?? 0) > 1,
-            onTap: _cycleSource,
-          ),
-          _OptionChip(
-            icon: Icons.palette_outlined,
-            label: _color.label,
-            enabled: !busy && (caps?.colors.length ?? 0) > 1,
-            onTap: _cycleColor,
-          ),
-          _OptionChip(
-            icon: Icons.high_quality_outlined,
-            label: '$_dpi dpi',
-            enabled: !busy && (caps?.resolutions.length ?? 0) > 1,
-            onTap: _cycleDpi,
-          ),
-        ],
       ),
     );
   }
@@ -407,11 +357,10 @@ class _ScanPageState extends State<ScanPage> {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Image.asset(
-            'assets/icons/scan_hero.png',
+          const StageImage(
+            asset: 'assets/icons/scan_hero.png',
             height: 150,
-            errorBuilder: (_, __, ___) => Icon(Icons.document_scanner_outlined,
-                size: 96, color: Colors.white.withOpacity(0.22)),
+            fallback: Icons.document_scanner_outlined,
           ),
           const SizedBox(height: 20),
           Text(hint,
@@ -433,7 +382,11 @@ class _ScanPageState extends State<ScanPage> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(Icons.error_outline, size: 72, color: MikuColors.danger),
+            const StageImage(
+              asset: 'assets/icons/failed.png',
+              height: 120,
+              fallback: Icons.error_outline,
+            ),
             const SizedBox(height: 18),
             Text(_capsError!,
                 textAlign: TextAlign.center,
@@ -490,7 +443,11 @@ class _ScanPageState extends State<ScanPage> {
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text('${i + 1}',
-                            style: const TextStyle(fontSize: 11, color: Colors.white)),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Colors.white,
+                              fontFeatures: MikuText.tabular,
+                            )),
                       ),
                     ),
                     Positioned(
@@ -589,50 +546,6 @@ class _ScanPageState extends State<ScanPage> {
                 ),
               ),
             ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _OptionChip extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool enabled;
-  final VoidCallback onTap;
-
-  const _OptionChip({
-    required this.icon,
-    required this.label,
-    required this.enabled,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: enabled ? onTap : null,
-      borderRadius: BorderRadius.circular(MikuRadius.sm),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: enabled ? MikuColors.surfaceElevated : null,
-          borderRadius: BorderRadius.circular(MikuRadius.sm),
-          border: Border.all(color: enabled ? MikuColors.divider : Colors.white12),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 15, color: enabled ? MikuColors.primary : Colors.white38),
-            const SizedBox(width: 6),
-            Text(label,
-                style: TextStyle(
-                    fontSize: 13, color: enabled ? Colors.white : Colors.white38)),
-            if (enabled) ...[
-              const SizedBox(width: 6),
-              const Icon(Icons.unfold_more, size: 14, color: MikuColors.textSecondary),
-            ],
           ],
         ),
       ),
@@ -745,7 +658,11 @@ class _ScanPreviewDialogState extends State<_ScanPreviewDialog> {
                   child: Text(
                     '${_current + 1} / ${_paths.length}',
                     textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 15, color: Colors.white),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      color: Colors.white,
+                      fontFeatures: MikuText.tabular,
+                    ),
                   ),
                 ),
                 IconButton(
@@ -815,54 +732,6 @@ class _ZoomableScanPageState extends State<_ZoomableScanPage> {
       onInteractionEnd: (_) => _syncZoom(),
       child: Center(
         child: Image.file(File(widget.path), fit: BoxFit.contain),
-      ),
-    );
-  }
-}
-
-class _ExportTile extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const _ExportTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: MikuColors.divider),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, size: 26, color: MikuColors.primary),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: const TextStyle(fontSize: 15)),
-                  const SizedBox(height: 2),
-                  Text(subtitle,
-                      style: const TextStyle(
-                          fontSize: 12, color: MikuColors.textSecondary)),
-                ],
-              ),
-            ),
-            const Icon(Icons.chevron_right, color: MikuColors.textSecondary),
-          ],
-        ),
       ),
     );
   }
