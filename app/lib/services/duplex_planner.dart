@@ -1,7 +1,7 @@
 /// 手动双面的排页规划。
 ///
-/// 打印机只会单面出纸时，用「先打正面、整叠原样放回、再打背面」的方式凑出双面，
-/// 不需要用户自己重排纸张顺序。
+/// 打印机只会单面出纸时，用「先打第一面、整叠原样放回、再打第二面」的方式
+/// 凑出双面，不需要用户自己重排纸张顺序。
 class SheetPlan {
   /// 第一遍：正面。按升序，全部有内容。
   final List<int?> frontPass;
@@ -27,8 +27,32 @@ class SheetPlan {
   bool get needsSecondPass => backPass.isNotEmpty;
 }
 
+List<int> _sortedSelected(List<int> selectedPages) =>
+    selectedPages.toSet().toList()..sort();
+
+/// 第一遍（正面）：选中页按升序取第 1、3、5… 张。
+List<int?> planManualDuplexFront(List<int> selectedPages) {
+  final seq = _sortedSelected(selectedPages);
+  return [for (var i = 0; i < seq.length; i += 2) seq[i]];
+}
+
+/// 第二遍（背面）：用户确认第一面已打印并把纸叠直接放回之后再算。
+List<int?> planManualDuplexBack(List<int> selectedPages) {
+  final seq = _sortedSelected(selectedPages);
+  if (seq.length <= 1) return const [];
+  final backs = <int>[];
+  for (var i = 1; i < seq.length; i += 2) {
+    backs.add(seq[i]);
+  }
+  final backPass = <int?>[];
+  // 奇数张时最后一张纸背面为空；先送一张空白页，后面每一张才能对齐。
+  if (seq.length.isOdd) backPass.add(null);
+  backPass.addAll(backs.reversed);
+  return backPass;
+}
+
 SheetPlan planManualDuplex(List<int> selectedPages) {
-  final seq = selectedPages.toSet().toList()..sort();
+  final seq = _sortedSelected(selectedPages);
 
   if (seq.length <= 1) {
     return SheetPlan(
@@ -40,31 +64,18 @@ SheetPlan planManualDuplex(List<int> selectedPages) {
     );
   }
 
-  final fronts = <int>[];
-  final backs = <int>[];
-  for (var i = 0; i < seq.length; i++) {
-    if (i.isEven) {
-      fronts.add(seq[i]);
-    } else {
-      backs.add(seq[i]);
-    }
-  }
-
+  final fronts = planManualDuplexFront(seq);
+  final backPass = planManualDuplexBack(seq);
   final odd = seq.length.isOdd;
-  final backPass = <int?>[];
-  // 奇数页时最后一张纸背面为空；先送一张空白页，后面每一张才能对齐。
-  if (odd) backPass.add(null);
-  backPass.addAll(backs.reversed.map<int?>((e) => e));
-
   final sheets = (seq.length + 1) ~/ 2;
   final buffer = StringBuffer()
-    ..write('先打正面 ${fronts.length} 页，整叠原样放回，再打背面');
+    ..write('第一面 ${fronts.length} 页，纸叠直接放回后再打背面');
   if (odd) {
     buffer.write('；共 ${seq.length} 页为奇数，第二遍第一张会先吐一张空白对齐');
   }
 
   return SheetPlan(
-    frontPass: fronts.map<int?>((e) => e).toList(),
+    frontPass: fronts,
     backPass: backPass,
     sheetCount: sheets,
     blankPad: odd,

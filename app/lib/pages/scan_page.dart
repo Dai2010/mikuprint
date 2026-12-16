@@ -35,6 +35,7 @@ class _ScanPageState extends State<ScanPage> {
   int _index = 0; // 文件序号只增不减，删页不会撞名
 
   bool _busy = false;
+  bool _scanning = false;
   bool _stopRequested = false;
   String _status = '';
 
@@ -107,16 +108,14 @@ class _ScanPageState extends State<ScanPage> {
   // ---------- 扫描 ----------
 
   Future<void> _scan() async {
-    if (_busy) {
-      setState(() => _stopRequested = true);
-      return;
-    }
+    if (_busy) return;
     final caps = _caps;
     final session = _session;
     if (caps == null || session == null) return;
 
     setState(() {
       _busy = true;
+      _scanning = true;
       _stopRequested = false;
       _status = '正在连接扫描仪…';
     });
@@ -133,6 +132,7 @@ class _ScanPageState extends State<ScanPage> {
     if (begin.job.isEmpty) {
       setState(() {
         _busy = false;
+        _scanning = false;
         _status = '';
       });
       _toast(begin.error);
@@ -141,7 +141,9 @@ class _ScanPageState extends State<ScanPage> {
 
     var failed = '';
     while (true) {
-      setState(() => _status = '正在扫描第 ${_pages.length + 1} 页…');
+      setState(() => _status = _stopRequested
+          ? '正在停止…'
+          : '正在扫描第 ${_pages.length + 1} 页${_source.isFeeder ? ' · 点击停止' : ''}');
       final r = await MikuPrintCore.scanNextInBackground(
         ip: widget.printer.ip,
         jobPath: begin.job,
@@ -166,9 +168,18 @@ class _ScanPageState extends State<ScanPage> {
     if (!mounted) return;
     setState(() {
       _busy = false;
+      _scanning = false;
       _status = '';
     });
     if (failed.isNotEmpty) _toast(failed);
+  }
+
+  void _stopScan() {
+    if (!_scanning || _stopRequested) return;
+    setState(() {
+      _stopRequested = true;
+      _status = '正在停止…';
+    });
   }
 
   void _toast(String msg) {
@@ -189,18 +200,65 @@ class _ScanPageState extends State<ScanPage> {
     }
   }
 
+  Future<bool> _confirmClear() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清空扫描'),
+        content: Text('清空已扫描的 ${_pages.length} 页？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('清空', style: TextStyle(color: MikuColors.danger)),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  void _clearAll() {
+    for (final p in List.of(_pages)) {
+      try {
+        File(p).deleteSync();
+      } catch (_) {}
+    }
+    setState(_pages.clear);
+  }
+
+  Future<bool> _confirmLeave() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('离开扫描'),
+        content: Text('有 ${_pages.length} 页尚未导出，离开后将清空暂存'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('继续编辑'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('离开', style: TextStyle(color: MikuColors.danger)),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
   // ---------- 导出 ----------
 
   Future<void> _export() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
-      backgroundColor: MikuColors.card,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 18, 16, 22),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -254,31 +312,13 @@ class _ScanPageState extends State<ScanPage> {
   void _preview(int i) {
     showDialog<void>(
       context: context,
-      builder: (_) => Dialog(
-        backgroundColor: Colors.black,
-        insetPadding: const EdgeInsets.all(12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AppBar(
-              backgroundColor: Colors.black,
-              automaticallyImplyLeading: false,
-              title: Text('第 ${i + 1} 页', style: const TextStyle(fontSize: 15)),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
-            ),
-            Flexible(
-              child: InteractiveViewer(
-                maxScale: 5,
-                child: Image.file(File(_pages[i]), fit: BoxFit.contain),
-              ),
-            ),
-          ],
-        ),
+      builder: (_) => _ScanPreviewDialog(
+        paths: List.of(_pages),
+        initialIndex: i,
+        onDelete: (path) {
+          final idx = _pages.indexOf(path);
+          if (idx >= 0) _removePage(idx);
+        },
       ),
     );
   }
@@ -287,38 +327,42 @@ class _ScanPageState extends State<ScanPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('扫描'),
-        actions: [
-          if (_pages.isNotEmpty && !_busy)
-            IconButton(
-              tooltip: '清空',
-              icon: const Icon(Icons.delete_sweep_outlined),
-              onPressed: () {
-                for (final p in List.of(_pages)) {
-                  try {
-                    File(p).deleteSync();
-                  } catch (_) {}
-                }
-                setState(_pages.clear);
-              },
+    return PopScope(
+      canPop: _pages.isEmpty && !_busy,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+        if (_busy) return;
+        final leave = await _confirmLeave();
+        if (leave && mounted) Navigator.of(context).pop();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('扫描'),
+          actions: [
+            if (_pages.isNotEmpty && !_busy)
+              IconButton(
+                tooltip: '清空',
+                icon: const Icon(Icons.delete_sweep_outlined),
+                onPressed: () async {
+                  if (await _confirmClear() && mounted) _clearAll();
+                },
+              ),
+          ],
+        ),
+        body: Column(
+          children: [
+            _buildOptions(),
+            Expanded(
+              child: _capsError != null
+                  ? _buildCapsError()
+                  : _pages.isEmpty
+                      ? _buildHint()
+                      : _buildGrid(),
             ),
-        ],
+          ],
+        ),
+        bottomNavigationBar: _buildBar(),
       ),
-      body: Column(
-        children: [
-          _buildOptions(),
-          Expanded(
-            child: _capsError != null
-                ? _buildCapsError()
-                : _pages.isEmpty
-                    ? _buildHint()
-                    : _buildGrid(),
-          ),
-        ],
-      ),
-      bottomNavigationBar: _buildBar(),
     );
   }
 
@@ -410,54 +454,59 @@ class _ScanPageState extends State<ScanPage> {
   }
 
   Widget _buildGrid() {
-    return GridView.builder(
-      padding: const EdgeInsets.all(16),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-        childAspectRatio: 0.72,
-      ),
-      itemCount: _pages.length,
-      itemBuilder: (_, i) {
-        return GestureDetector(
-          onTap: () => _preview(i),
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: MikuColors.divider),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Image.file(File(_pages[i]), fit: BoxFit.contain),
-                Positioned(
-                  left: 6,
-                  top: 6,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text('${i + 1}',
-                        style: const TextStyle(fontSize: 11, color: Colors.white)),
-                  ),
-                ),
-                Positioned(
-                  right: 2,
-                  top: 2,
-                  child: IconButton(
-                    tooltip: '删除这页',
-                    icon: const Icon(Icons.cancel, size: 20, color: Colors.black54),
-                    onPressed: _busy ? null : () => _removePage(i),
-                  ),
-                ),
-              ],
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = (constraints.maxWidth / 180).floor().clamp(2, 5).toInt();
+        return GridView.builder(
+          padding: const EdgeInsets.all(16),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cols,
+            mainAxisSpacing: 12,
+            crossAxisSpacing: 12,
+            childAspectRatio: 0.72,
           ),
+          itemCount: _pages.length,
+          itemBuilder: (_, i) {
+            return GestureDetector(
+              onTap: () => _preview(i),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(MikuRadius.input),
+                  border: Border.all(color: MikuColors.divider),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Image.file(File(_pages[i]), fit: BoxFit.contain),
+                    Positioned(
+                      left: 6,
+                      top: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text('${i + 1}',
+                            style: const TextStyle(fontSize: 11, color: Colors.white)),
+                      ),
+                    ),
+                    Positioned(
+                      right: 2,
+                      top: 2,
+                      child: IconButton(
+                        tooltip: '删除这页',
+                        icon: const Icon(Icons.cancel, size: 20, color: Colors.black54),
+                        onPressed: _busy ? null : () => _removePage(i),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );
@@ -512,12 +561,8 @@ class _ScanPageState extends State<ScanPage> {
                   height: 56,
                   child: OutlinedButton.icon(
                     onPressed: _scan,
-                    icon: const Icon(Icons.add, size: 18, color: MikuColors.primary),
-                    label: const Text('继续扫描',
-                        style: TextStyle(color: MikuColors.primary, fontSize: 15)),
-                    style: OutlinedButton.styleFrom(
-                      side: const BorderSide(color: MikuColors.primary, width: 1.5),
-                    ),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('继续扫描', style: TextStyle(fontSize: 15)),
                   ),
                 ),
               ),
@@ -527,16 +572,19 @@ class _ScanPageState extends State<ScanPage> {
               flex: showContinue ? 2 : 1,
               child: Material(
                 color: _barColor,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(MikuRadius.md),
+                clipBehavior: Clip.antiAlias,
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(MikuRadius.md),
                   onTap: _capsError != null
                       ? _loadCaps
-                      : _busy
-                          ? _scan // 扫描中点一下 = 停止
-                          : _pages.isEmpty
-                              ? _scan
-                              : _export,
+                      : _scanning
+                          ? _stopScan
+                          : _busy
+                              ? null
+                              : _pages.isEmpty
+                                  ? _scan
+                                  : _export,
                   child: bar,
                 ),
               ),
@@ -563,14 +611,14 @@ class _OptionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = enabled ? Colors.white : Colors.white38;
     return InkWell(
       onTap: enabled ? onTap : null,
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(MikuRadius.sm),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
+          color: enabled ? MikuColors.surfaceElevated : null,
+          borderRadius: BorderRadius.circular(MikuRadius.sm),
           border: Border.all(color: enabled ? MikuColors.divider : Colors.white12),
         ),
         child: Row(
@@ -578,9 +626,195 @@ class _OptionChip extends StatelessWidget {
           children: [
             Icon(icon, size: 15, color: enabled ? MikuColors.primary : Colors.white38),
             const SizedBox(width: 6),
-            Text(label, style: TextStyle(fontSize: 13, color: color)),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 13, color: enabled ? Colors.white : Colors.white38)),
+            if (enabled) ...[
+              const SizedBox(width: 6),
+              const Icon(Icons.unfold_more, size: 14, color: MikuColors.textSecondary),
+            ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ScanPreviewDialog extends StatefulWidget {
+  final List<String> paths;
+  final int initialIndex;
+  final ValueChanged<String> onDelete;
+
+  const _ScanPreviewDialog({
+    required this.paths,
+    required this.initialIndex,
+    required this.onDelete,
+  });
+
+  @override
+  State<_ScanPreviewDialog> createState() => _ScanPreviewDialogState();
+}
+
+class _ScanPreviewDialogState extends State<_ScanPreviewDialog> {
+  late List<String> _paths;
+  late int _current;
+  bool _zoomed = false;
+  int? _primaryPointer;
+  double? _downX;
+  DateTime? _downAt;
+  bool _multiTouch = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _paths = List.of(widget.paths);
+    _current = widget.initialIndex.clamp(0, _paths.length - 1).toInt();
+  }
+
+  void _onPointerDown(PointerDownEvent e) {
+    if (_primaryPointer == null) {
+      _primaryPointer = e.pointer;
+      _downX = e.localPosition.dx;
+      _downAt = DateTime.now();
+      _multiTouch = false;
+    } else {
+      _multiTouch = true;
+    }
+  }
+
+  void _onPointerUp(PointerUpEvent e) {
+    if (e.pointer != _primaryPointer) return;
+    final dx = _downX == null ? 0.0 : e.localPosition.dx - _downX!;
+    final ms = _downAt == null
+        ? 9999
+        : DateTime.now().difference(_downAt!).inMilliseconds;
+    _primaryPointer = null;
+    _downX = null;
+    _downAt = null;
+    if (_multiTouch || _zoomed || ms > 500 || dx.abs() < 50) return;
+    if (dx < 0 && _current < _paths.length - 1) {
+      setState(() {
+        _current++;
+        _zoomed = false;
+      });
+    } else if (dx > 0 && _current > 0) {
+      setState(() {
+        _current--;
+        _zoomed = false;
+      });
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent e) {
+    if (e.pointer != _primaryPointer) return;
+    _primaryPointer = null;
+    _downX = null;
+    _downAt = null;
+  }
+
+  void _deleteCurrent() {
+    if (_paths.isEmpty) return;
+    final path = _paths.removeAt(_current);
+    widget.onDelete(path);
+    if (_paths.isEmpty) {
+      Navigator.of(context).pop();
+      return;
+    }
+    setState(() {
+      if (_current >= _paths.length) _current = _paths.length - 1;
+      _zoomed = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.black,
+      insetPadding: EdgeInsets.zero,
+      child: SafeArea(
+        child: Column(
+          children: [
+            Row(
+              children: [
+                IconButton(
+                  tooltip: '关闭',
+                  icon: const Icon(Icons.close, color: Colors.white),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+                Expanded(
+                  child: Text(
+                    '${_current + 1} / ${_paths.length}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 15, color: Colors.white),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '删除这页',
+                  icon: const Icon(Icons.delete_outline, color: Colors.white),
+                  onPressed: _deleteCurrent,
+                ),
+              ],
+            ),
+            Expanded(
+              child: Listener(
+                onPointerDown: _onPointerDown,
+                onPointerUp: _onPointerUp,
+                onPointerCancel: _onPointerCancel,
+                child: _ZoomableScanPage(
+                  key: ValueKey(_paths[_current]),
+                  path: _paths[_current],
+                  onZoomChanged: (z) => _zoomed = z,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ZoomableScanPage extends StatefulWidget {
+  final String path;
+  final ValueChanged<bool> onZoomChanged;
+
+  const _ZoomableScanPage({
+    required this.path,
+    required this.onZoomChanged,
+  });
+
+  @override
+  State<_ZoomableScanPage> createState() => _ZoomableScanPageState();
+}
+
+class _ZoomableScanPageState extends State<_ZoomableScanPage> {
+  final TransformationController _tc = TransformationController();
+  bool _zoomed = false;
+
+  @override
+  void dispose() {
+    _tc.dispose();
+    super.dispose();
+  }
+
+  void _syncZoom() {
+    final zoomed = _tc.value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _zoomed) {
+      setState(() => _zoomed = zoomed);
+      widget.onZoomChanged(zoomed);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return InteractiveViewer(
+      transformationController: _tc,
+      maxScale: 5,
+      panEnabled: _zoomed,
+      onInteractionUpdate: (_) => _syncZoom(),
+      onInteractionEnd: (_) => _syncZoom(),
+      child: Center(
+        child: Image.file(File(widget.path), fit: BoxFit.contain),
       ),
     );
   }

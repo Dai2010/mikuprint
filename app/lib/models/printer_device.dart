@@ -76,8 +76,8 @@ class PrinterProfile {
   final String status;
   final bool acceptingJobs;
   final int scanProtocols;
-  final int state;
-  final String stateMessage;
+  int state;
+  String stateMessage;
   final String mediaDefault;
   final List<String> mediaSizes;
   final List<String> mediaTypes;

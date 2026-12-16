@@ -14,11 +14,24 @@ const String kAppVersion = '0.2.0';
 class AppSettings {
   final PaperSize paper;
   final ColorMode color;
+  final String activePrinterIp;
 
-  const AppSettings({this.paper = PaperSize.a4, this.color = ColorMode.mono});
+  const AppSettings({
+    this.paper = PaperSize.a4,
+    this.color = ColorMode.mono,
+    this.activePrinterIp = '',
+  });
 
-  AppSettings copyWith({PaperSize? paper, ColorMode? color}) =>
-      AppSettings(paper: paper ?? this.paper, color: color ?? this.color);
+  AppSettings copyWith({
+    PaperSize? paper,
+    ColorMode? color,
+    String? activePrinterIp,
+  }) =>
+      AppSettings(
+        paper: paper ?? this.paper,
+        color: color ?? this.color,
+        activePrinterIp: activePrinterIp ?? this.activePrinterIp,
+      );
 
   static Future<File> _file() async {
     final dir = await getApplicationSupportDirectory();
@@ -38,6 +51,7 @@ class AppSettings {
       return AppSettings(
         paper: paper,
         color: raw['color'] == ColorMode.color.name ? ColorMode.color : ColorMode.mono,
+        activePrinterIp: (raw['activePrinterIp'] as String?) ?? '',
       );
     } catch (_) {
       return const AppSettings();
@@ -48,8 +62,11 @@ class AppSettings {
     try {
       final f = await _file();
       await f.parent.create(recursive: true);
-      await f.writeAsString(
-          jsonEncode({'paper': s.paper.name, 'color': s.color.name}));
+      await f.writeAsString(jsonEncode({
+        'paper': s.paper.name,
+        'color': s.color.name,
+        'activePrinterIp': s.activePrinterIp,
+      }));
     } catch (_) {}
   }
 }
