@@ -16,11 +16,13 @@ KPCLI = sys.argv[1] if len(sys.argv) > 1 else "build/kpcli"
 
 
 TEST_IPP_PORT = 16310
+TEST_RAW_PORT = 19100
 
 
 def run(*args, timeout=30):
     env = os.environ.copy()
     env["KP_IPP_PORT"] = str(TEST_IPP_PORT)
+    env["KP_RAW_PORT"] = str(TEST_RAW_PORT)
     return subprocess.run([KPCLI, *args], capture_output=True, text=True,
                           timeout=timeout, env=env)
 
@@ -222,6 +224,101 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
+class RawState:
+    reply = True
+    connections = []
+    requests = []
+
+
+class RawHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        RawState.connections.append(self.client_address)
+        self.request.settimeout(0.5)
+        data = b""
+        try:
+            while data.count(b"\x1b%-12345X") < 2:
+                chunk = self.request.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        except socket.timeout:
+            pass
+        RawState.requests.append(data)
+        if RawState.reply:
+            resp = (b'\x1b%-12345X@PJL INFO ID\r\n"Mock PWG Printer"\r\n'
+                    b'@PJL INFO STATUS\r\nCODE=10001\r\n'
+                    b'DISPLAY="Ready"\r\nONLINE=TRUE\r\n\x1b%-12345X\r\n')
+            try:
+                self.request.sendall(resp)
+            except OSError:
+                pass
+
+
+class RawServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def check_mdns_query():
+    r = run("mdnsquery")
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = r.stdout.strip().splitlines()
+    assert lines and lines[0].startswith("len="), r.stdout
+    q = bytes.fromhex(lines[1])
+    assert len(q) == int(lines[0][4:])
+    qd = struct.unpack(">H", q[4:6])[0]
+    assert qd == 6, qd
+    off = 12
+    names = []
+    for _ in range(qd):
+        labels = []
+        while True:
+            n = q[off]
+            off += 1
+            if n == 0:
+                break
+            labels.append(q[off:off + n].decode())
+            off += n
+        names.append(".".join(labels))
+        qtype, qclass = struct.unpack(">HH", q[off:off + 4])
+        off += 4
+        assert qtype == 12, (names[-1], qtype)
+        assert qclass & 0x8000, f"QU bit missing for {names[-1]}: 0x{qclass:04x}"
+        assert qclass & 0x7fff == 1, qclass
+    assert off == len(q), (off, len(q))
+    assert "_ipp._tcp.local" in names and "_pdl-datastream._tcp.local" in names
+
+
+def check_raw_pdl_merge(tmp):
+    srv = RawServer(("127.0.0.1", TEST_RAW_PORT), RawHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        RawState.reply = True
+        RawState.connections.clear()
+        RawState.requests.clear()
+
+        r = run("probe-dev", "127.0.0.1", "9100", "image/pwg-raster")
+        assert r.returncode == 0, r.stdout + r.stderr
+        out = r.stdout
+        assert "rc=0" in out, out
+        assert "formats   : PWG" in out, out
+        assert "flags     : pdf=0 pclm=0 pwg=1 urf=0 pcl5=0 pcl6=0 ps=0" in out, out
+
+        # 设备未声明任何格式时，不连接 9100、不发猜测作业。
+        RawState.connections.clear()
+        RawState.requests.clear()
+        r = run("testpage", "127.0.0.1", "none", "300", "raw", timeout=20)
+        assert r.returncode != 0
+        assert "设备未声明可用格式" in (r.stdout + r.stderr), r.stdout + r.stderr
+        time.sleep(0.1)
+        assert not RawState.connections, RawState.connections
+        assert not RawState.requests, RawState.requests
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def check_encode(tmp):
     p = os.path.join(tmp, "u.urf")
     r = run("urfdump", p, "0", "300", "32", "16")
@@ -342,16 +439,24 @@ def check_ipp(tmp):
         srv.server_close()
 
 
+def port_free(port):
+    try:
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", port))
+        return True
+    except OSError as e:
+        print(f"SKIP tests on port {port}: {e}")
+        return False
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         check_encode(tmp)
-        try:
-            with socket.socket() as s:
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                s.bind(("127.0.0.1", TEST_IPP_PORT))
-        except OSError as e:
-            print(f"SKIP IPP tests: port {TEST_IPP_PORT} unavailable: {e}")
-        else:
+        check_mdns_query()
+        if port_free(TEST_RAW_PORT):
+            check_raw_pdl_merge(tmp)
+        if port_free(TEST_IPP_PORT):
             check_ipp(tmp)
     print("test_core: OK")
 

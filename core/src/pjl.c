@@ -174,7 +174,7 @@ int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
     if (timeout_ms <= 0)
         timeout_ms = 1800;
 
-    int fd = kp_tcp_connect(ip, 9100, timeout_ms);
+    int fd = kp_tcp_connect(ip, kp_raw_port(), timeout_ms);
     if (fd < 0)
         return -1;
 

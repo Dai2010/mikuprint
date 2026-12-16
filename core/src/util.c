@@ -9,6 +9,17 @@
 #include <strings.h>
 #include <time.h>
 
+int kp_raw_port(void)
+{
+    const char *e = getenv("KP_RAW_PORT");
+    if (e && *e) {
+        int p = atoi(e);
+        if (p > 0 && p < 65536)
+            return p;
+    }
+    return 9100;
+}
+
 long long kp_now_ms(void)
 {
     struct timespec ts;

@@ -39,15 +39,9 @@ static int cmd_scan(int argc, char **argv)
     return 0;
 }
 
-static int cmd_probe(int argc, char **argv)
+static void print_profile(const kp_device_profile_t *pp, int rc)
 {
-    if (argc < 3) {
-        fprintf(stderr, "用法: kpcli probe <ip>\n");
-        return 1;
-    }
-    kp_device_profile_t p;
-    memset(&p, 0, sizeof p);
-    int rc = kp_probe_address(argv[2], 4000, &p);
+    const kp_device_profile_t p = *pp;
     char fmt[128];
     kp_formats_to_string(p.supported_formats, fmt, sizeof fmt);
 
@@ -89,6 +83,63 @@ static int cmd_probe(int argc, char **argv)
     printf("\nflags     : pdf=%u pclm=%u pwg=%u urf=%u pcl5=%u pcl6=%u ps=%u\n",
            p.can_print_pdf, p.can_print_pclm, p.can_print_pwg, p.can_print_urf,
            p.can_print_pcl5, p.can_print_pcl6, p.can_print_ps);
+}
+
+static int cmd_probe(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "用法: kpcli probe <ip>\n");
+        return 1;
+    }
+    kp_device_profile_t p;
+    memset(&p, 0, sizeof p);
+    int rc = kp_probe_address(argv[2], 4000, &p);
+    print_profile(&p, rc);
+    return 0;
+}
+
+/* 离线测试用：给定 IP、端口集合与 mDNS 自述，走完整的 kp_probe_device 合并路径。 */
+static int cmd_probe_dev(int argc, char **argv)
+{
+    if (argc < 4) {
+        fprintf(stderr,
+                "用法: kpcli probe-dev <ip> <631|9100|both> [pdl] [rp]\n");
+        return 1;
+    }
+    kp_discovered_device_t dev;
+    memset(&dev, 0, sizeof dev);
+    snprintf(dev.ip, sizeof dev.ip, "%s", argv[2]);
+    if (!strcmp(argv[3], "631"))
+        dev.open_ports = KP_PORT_IPP_631;
+    else if (!strcmp(argv[3], "9100"))
+        dev.open_ports = KP_PORT_RAW_9100;
+    else
+        dev.open_ports = KP_PORT_IPP_631 | KP_PORT_RAW_9100;
+    if (argc > 4)
+        snprintf(dev.mdns_pdl, sizeof dev.mdns_pdl, "%s", argv[4]);
+    if (argc > 5)
+        snprintf(dev.mdns_rp, sizeof dev.mdns_rp, "%s", argv[5]);
+
+    kp_device_profile_t p;
+    memset(&p, 0, sizeof p);
+    int rc = kp_probe_device(&dev, 3000, &p);
+    print_profile(&p, rc);
+    return 0;
+}
+
+/* 离线测试用：把 mDNS 查询报文打印成十六进制。 */
+static int cmd_mdnsquery(void)
+{
+    uint8_t q[512];
+    int n = kp_mdns_build_query(q, sizeof q);
+    if (n <= 0) {
+        fprintf(stderr, "构造失败\n");
+        return 1;
+    }
+    printf("len=%d\n", n);
+    for (int i = 0; i < n; i++)
+        printf("%02x", q[i]);
+    printf("\n");
     return 0;
 }
 
@@ -219,6 +270,8 @@ static int cmd_testpage(int argc, char **argv)
         else if (strcmp(argv[3], "urf-color") == 0) {
             fmt = KP_FMT_URF;
             color = 1;
+        } else if (strcmp(argv[3], "none") == 0) {
+            fmt = KP_FMT_NONE;
         }
     }
     int dpi = argc > 4 ? atoi(argv[4]) : 300;
@@ -556,6 +609,8 @@ int main(int argc, char **argv)
     if (argc < 2) {
         fprintf(stderr,
                 "用法: kpcli scan [a.b.c.0/24] | kpcli probe <ip>\n"
+                "      kpcli probe-dev <ip> <631|9100|both> [pdl] [rp]\n"
+                "      kpcli mdnsquery\n"
                 "      kpcli scan-cap <ip>\n"
                 "      kpcli scan-run <ip> [platen|adf|adf-duplex] [dpi] [outdir]\n"
                 "      kpcli print <ip> <文件> [mime]\n"
@@ -573,6 +628,10 @@ int main(int argc, char **argv)
         return cmd_scan(argc, argv);
     if (strcmp(argv[1], "probe") == 0)
         return cmd_probe(argc, argv);
+    if (strcmp(argv[1], "probe-dev") == 0)
+        return cmd_probe_dev(argc, argv);
+    if (strcmp(argv[1], "mdnsquery") == 0)
+        return cmd_mdnsquery();
     if (strcmp(argv[1], "scan-cap") == 0)
         return cmd_scan_cap(argc, argv);
     if (strcmp(argv[1], "scan-run") == 0)

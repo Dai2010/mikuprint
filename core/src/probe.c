@@ -128,13 +128,13 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
     out->resolution_count = ctx.tmp.resolution_count;
     out->print_quality_count = ctx.tmp.print_quality_count;
     out->borderless = ctx.tmp.borderless;
-    out->can_print_pdf = ctx.tmp.can_print_pdf;
-    out->can_print_pclm = ctx.tmp.can_print_pclm;
-    out->can_print_pwg = ctx.tmp.can_print_pwg;
-    out->can_print_urf = ctx.tmp.can_print_urf;
-    out->can_print_pcl5 = ctx.tmp.can_print_pcl5;
-    out->can_print_pcl6 = ctx.tmp.can_print_pcl6;
-    out->can_print_ps = ctx.tmp.can_print_ps;
+    out->can_print_pdf = (out->supported_formats & KP_FMT_PDF) != 0;
+    out->can_print_pclm = (out->supported_formats & KP_FMT_PCLM) != 0;
+    out->can_print_pwg = (out->supported_formats & KP_FMT_PWG) != 0;
+    out->can_print_urf = (out->supported_formats & KP_FMT_URF) != 0;
+    out->can_print_pcl5 = (out->supported_formats & KP_FMT_PCL5) != 0;
+    out->can_print_pcl6 = (out->supported_formats & KP_FMT_PCL6) != 0;
+    out->can_print_ps = (out->supported_formats & KP_FMT_PS) != 0;
     /* 阶段 1 已经读过扫描仪状态端点，这里直接用；0 表示没有扫描单元。 */
     out->scan_protocols = dev->scan_protocols;
     /* IPP 没给状态时，用 9100 的 PJL STATUS 补上。 */
@@ -181,7 +181,7 @@ int kp_probe_address(const char *ip, int timeout_ms, kp_device_profile_t *out)
         close(fd);
         dev.open_ports |= KP_PORT_IPP_631;
     }
-    fd = kp_tcp_connect(ip, 9100, probe_ms);
+    fd = kp_tcp_connect(ip, kp_raw_port(), probe_ms);
     if (fd >= 0) {
         close(fd);
         dev.open_ports |= KP_PORT_RAW_9100;

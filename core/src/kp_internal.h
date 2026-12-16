@@ -47,6 +47,11 @@ void kp_md5_hex(const char *s, char out[33]);
 
 /* IPP 端口：默认 631；测试可用 KP_IPP_PORT 覆盖。 */
 int kp_ipp_port(void);
+/* Raw 9100 端口：默认 9100；测试可用 KP_RAW_PORT 覆盖。 */
+int kp_raw_port(void);
+
+/* 构造 mDNS PTR 查询报文，问题项始终带 QU（单播回复）位。 */
+int kp_mdns_build_query(uint8_t *buf, size_t cap);
 
 /* mDNS: collect devices from answers without requiring a prior port scan. */
 int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms);

@@ -215,7 +215,7 @@ static size_t pcl5_encode(const uint8_t *bits, int w, int h, int dpi,
 static int raw_send(const char *ip, const char *lang,
                     const uint8_t *data, size_t n, int timeout_ms)
 {
-    int fd = kp_tcp_connect(ip, 9100, timeout_ms);
+    int fd = kp_tcp_connect(ip, kp_raw_port(), timeout_ms);
     if (fd < 0)
         return -1;
 
@@ -368,12 +368,6 @@ static int build_candidates(uint8_t protocol, uint32_t formats,
          * 而 9100 加 PJL 进同一个解码器反而过。 */
         if (eff & KP_FMT_URF)  c[n++] = (cand_t){KP_FMT_URF, TP_RAW};
         if (eff & KP_FMT_PWG)  c[n++] = (cand_t){KP_FMT_PWG, TP_RAW};
-        /* 什么都没声明时盲猜 PCL。631 还活着就说明设备能被好好问清楚，
-         * 别拿猜出来的格式去赌纸；只有 9100 是唯一通道时才试。 */
-        if (!(protocol & KP_PORT_IPP_631) &&
-            !(eff & (KP_FMT_PCL5 | KP_FMT_PCL6 | KP_FMT_PS |
-                     KP_FMT_PWG | KP_FMT_URF)))
-            c[n++] = (cand_t){KP_FMT_PCL6, TP_RAW};
     }
     return n;
 }
