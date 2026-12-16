@@ -119,7 +119,7 @@ class _HomePageState extends State<HomePage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('移除打印机'),
-        content: Text('不再保留 ${dev.displayName}（${dev.ip}）？'),
+        content: Text('确定移除 ${dev.displayName}（${dev.ip}）？'),
         actions: [
           TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
           TextButton(
@@ -511,7 +511,7 @@ class _PrinterCard extends StatelessWidget {
                             color: MikuColors.textSecondary),
                         onSelected: onMenu,
                         itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'detail', child: Text('查看能力详情')),
+                          PopupMenuItem(value: 'detail', child: Text('设备信息')),
                           PopupMenuItem(value: 'reprobe', child: Text('重新探测')),
                           PopupMenuItem(
                             value: 'remove',

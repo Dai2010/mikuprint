@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import '../services/page_range.dart';
 import '../theme/app_theme.dart';
 
-/// 页面选择：独立一页，缩略图网格 + 全选 / 不全选。
+/// 页面选择：独立一页，缩略图网格 + 全选 / 取消全选。
 ///
 /// 缩略图缓存由调用方持有并传进来，来回进出这一页不会重渲染。
 class PageSelectPage extends StatefulWidget {
@@ -50,7 +50,7 @@ class _PageSelectPageState extends State<PageSelectPage> {
           final parsed = parsePageRange(ctrl.text, widget.pageCount);
           if (parsed.isEmpty) {
             ScaffoldMessenger.of(ctx).showSnackBar(
-              const SnackBar(content: Text('没有可用的页码'), duration: Duration(seconds: 2)),
+              const SnackBar(content: Text('页码范围无效'), duration: Duration(seconds: 2)),
             );
             return;
           }
@@ -64,7 +64,7 @@ class _PageSelectPageState extends State<PageSelectPage> {
           };
           if (set.isEmpty) {
             ScaffoldMessenger.of(ctx).showSnackBar(
-              const SnackBar(content: Text('没有可用的页码'), duration: Duration(seconds: 2)),
+              const SnackBar(content: Text('页码范围无效'), duration: Duration(seconds: 2)),
             );
             return;
           }
@@ -81,8 +81,7 @@ class _PageSelectPageState extends State<PageSelectPage> {
                 controller: ctrl,
                 autofocus: true,
                 decoration: const InputDecoration(
-                  hintText: '如 1-3,5',
-                  helperText: '例：1-3,5 表示第 1 到 3 页和第 5 页',
+                  hintText: '例：1-3,5',
                 ),
                 onSubmitted: (_) => submitText(),
               ),
@@ -169,7 +168,7 @@ class _PageSelectPageState extends State<PageSelectPage> {
                   OutlinedButton.icon(
                     onPressed: _selectNone,
                     icon: const Icon(Icons.deselect, size: 16),
-                    label: const Text('不全选'),
+                    label: const Text('取消全选'),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: MikuColors.textSecondary,
                       side: const BorderSide(color: MikuColors.divider, width: 1.4),

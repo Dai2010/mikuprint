@@ -69,7 +69,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     List<DiscoveredDevice> result;
     try {
       if (_core == null) {
-        throw StateError('核心库未加载');
+        throw StateError('打印组件加载失败');
       }
       result = await MikuPrintCore.scanInBackground(
         onFound: (d) {
@@ -136,12 +136,10 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     setState(() {
       _phase = _Phase.probing;
       _steps = [
-        const ProbeStep('扫描端口 631 / 9100', status: StepStatus.done),
         const ProbeStep('读取 IPP 属性 (631)', status: StepStatus.running),
         const ProbeStep('探测 Raw 通道 (9100)', status: StepStatus.running),
         ProbeStep('检测扫描单元',
             status: dev.hasScanner ? StepStatus.done : StepStatus.pending),
-        const ProbeStep('汇总能力与格式', status: StepStatus.pending),
       ];
     });
 
@@ -152,7 +150,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     if (core == null) {
       setState(() {
         _phase = _Phase.failed;
-        _error = '核心库未加载';
+        _error = '打印组件加载失败';
       });
       return;
     }
@@ -170,33 +168,30 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     }
     if (!mounted) return;
 
-    _setStep(1, ipp != null ? StepStatus.done : StepStatus.failed,
+    _setStep(0, ipp != null ? StepStatus.done : StepStatus.failed,
         note: ipp?.rawName);
-    _setStep(2, (raw?.rc ?? -1) == 0 ? StepStatus.done : StepStatus.failed,
+    _setStep(1, (raw?.rc ?? -1) == 0 ? StepStatus.done : StepStatus.failed,
         note: raw?.model);
 
     // 扫描单元也在这里判：能取到 eSCL 能力才知道平板/送稿器与双面。
     ScannerCaps? caps;
     if (dev.hasScanner) {
-      _setStep(3, StepStatus.running);
+      _setStep(2, StepStatus.running);
       caps = await MikuPrintCore.scannerCapsInBackground(dev.ip);
       if (!mounted) return;
-      _setStep(3, StepStatus.done,
+      _setStep(2, StepStatus.done,
           note: caps == null ? '支持扫描' : _capsSummary(caps));
     } else {
-      _setStep(3, StepStatus.done, note: '没有扫描单元');
+      _setStep(2, StepStatus.done, note: '没有扫描单元');
     }
 
     final usable = (ipp != null ? PortMask.ipp631 : 0) |
         ((raw?.rc ?? -1) == 0 ? PortMask.raw9100 : 0);
 
     if (usable == 0 && dev.scanProtocols == 0) {
-      _setStep(4, StepStatus.failed);
       setState(() => _phase = _Phase.failed);
       return;
     }
-
-    _setStep(4, StepStatus.done);
 
     final formats = <String>{
       ...?ipp?.formats,
@@ -272,7 +267,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-            child: const Text('探测'),
+            child: const Text('连接'),
           ),
         ],
       ),
@@ -290,7 +285,6 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       _phase = _Phase.probing;
       _steps = [
         ProbeStep('连接 $ip', status: StepStatus.running),
-        const ProbeStep('汇总能力与格式', status: StepStatus.pending),
       ];
     });
     final profile = await MikuPrintCore.probeAddressInBackground(ip);
@@ -307,7 +301,6 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       caps = await MikuPrintCore.scannerCapsInBackground(ip);
     }
     if (!mounted) return;
-    _setStep(1, StepStatus.done);
     setState(() => _phase = _Phase.idle);
     await _showProfilePage(profile, caps);
   }
@@ -388,7 +381,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
                 ListTile(
                   contentPadding: const EdgeInsets.symmetric(horizontal: 20),
                   leading: const Icon(Icons.add),
-                  title: const Text('添加设备'),
+                  title: const Text('扫描局域网'),
                   onTap: _scan,
                   enabled: _phase == _Phase.idle,
                 ),
@@ -525,9 +518,6 @@ class _EmptyState extends StatelessWidget {
             ),
             const SizedBox(height: 22),
             const Text('未配置打印机', style: TextStyle(fontSize: 17)),
-            const SizedBox(height: 6),
-            const Text('扫描局域网或手动输入 IP',
-                style: TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
             const SizedBox(height: 22),
             FilledButton.icon(
               onPressed: onAdd,
@@ -686,7 +676,7 @@ class _ScanFailedState extends StatelessWidget {
           ),
           const SizedBox(height: 26),
           Text(
-            message ?? '扫描超时请重试扫描',
+            message ?? '扫描超时，请重试',
             style: const TextStyle(fontSize: 15, color: MikuColors.textSecondary),
           ),
           const SizedBox(height: 22),

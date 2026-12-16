@@ -4,7 +4,7 @@ import '../models/printer_device.dart';
 import '../models/scanner_caps.dart';
 import '../theme/app_theme.dart';
 
-/// 设备能力详情独立页：设备页「使用此设备」与首页菜单「查看能力详情」共用。
+/// 设备能力详情独立页：设备页「使用此设备」与首页菜单「设备信息」共用。
 class DeviceProfilePage extends StatelessWidget {
   final PrinterProfile profile;
   final ScannerCaps? scanner;

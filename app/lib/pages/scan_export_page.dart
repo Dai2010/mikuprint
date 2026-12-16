@@ -18,14 +18,14 @@ class ScanExportPage extends StatelessWidget {
           _ExportTile(
             icon: Icons.image_outlined,
             title: '图片',
-            subtitle: '每页一张 JPEG，存到自选目录',
+            subtitle: '每页一张图片，保存到相册',
             onTap: () => Navigator.of(context).pop('image'),
           ),
           const SizedBox(height: 10),
           _ExportTile(
             icon: Icons.picture_as_pdf_outlined,
             title: 'PDF',
-            subtitle: pageCount > 1 ? '多页合并成一个 PDF' : '存成一个 PDF',
+            subtitle: pageCount > 1 ? '多页合并为一个 PDF' : null,
             onTap: () => Navigator.of(context).pop('pdf'),
           ),
         ],
@@ -37,7 +37,7 @@ class ScanExportPage extends StatelessWidget {
 class _ExportTile extends StatelessWidget {
   final IconData icon;
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final VoidCallback onTap;
 
   const _ExportTile({
@@ -68,10 +68,12 @@ class _ExportTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(title, style: const TextStyle(fontSize: 15)),
-                  const SizedBox(height: 2),
-                  Text(subtitle,
-                      style: const TextStyle(
-                          fontSize: 12, color: MikuColors.textSecondary)),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(subtitle!,
+                        style: const TextStyle(
+                            fontSize: 12, color: MikuColors.textSecondary)),
+                  ],
                 ],
               ),
             ),

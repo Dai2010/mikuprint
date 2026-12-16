@@ -60,7 +60,7 @@ SheetPlan planManualDuplex(List<int> selectedPages) {
       backPass: const [],
       sheetCount: seq.length,
       blankPad: false,
-      hint: '只有一面，直接用单面打印',
+      hint: '仅 1 页，按单面打印',
     );
   }
 
@@ -71,7 +71,7 @@ SheetPlan planManualDuplex(List<int> selectedPages) {
   final buffer = StringBuffer()
     ..write('第一面 ${fronts.length} 页，纸叠直接放回后再打背面');
   if (odd) {
-    buffer.write('；共 ${seq.length} 页为奇数，第二遍第一张会先吐一张空白对齐');
+    buffer.write('；共 ${seq.length} 页（奇数），打背面时首张会自动补空白页对齐');
   }
 
   return SheetPlan(

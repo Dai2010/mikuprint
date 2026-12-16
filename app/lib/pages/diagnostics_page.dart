@@ -37,7 +37,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
     final hasLines = _lines.isNotEmpty;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('诊断'),
+        title: const Text('诊断日志'),
         actions: [
           TextButton(
             onPressed: hasLines

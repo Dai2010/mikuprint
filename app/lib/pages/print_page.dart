@@ -272,7 +272,7 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     );
   }
 
-  Future<void> _confirmManualFlip(List<int?> frontPass) async {
+  Future<bool?> _confirmManualFlip(List<int?> frontPass) async {
     final fronts = frontPass.whereType<int>().toList();
     final allOdd = fronts.isNotEmpty && fronts.every((p) => p.isOdd);
     final allEven = fronts.isNotEmpty && fronts.every((p) => p.isEven);
@@ -316,7 +316,7 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     setState(() {
       _sending = true;
       _progress = 0;
-      _stage = '准备文件';
+      _stage = '正在发送';
       _error = null;
       _justSent = false;
     });
@@ -378,7 +378,7 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
   Future<bool> _sendOriginalPdf() async {
     if (mounted) {
       setState(() {
-        _stage = '发送原文件';
+        _stage = '正在发送';
         _progress = 0.25;
       });
     }
@@ -1044,7 +1044,7 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
                                 ],
                               )
                             : Text(
-                                _path == null ? '选择文件后打印' : '打印',
+                                '打印',
                                 style: TextStyle(
                                   fontSize: 17,
                                   fontWeight: FontWeight.w600,

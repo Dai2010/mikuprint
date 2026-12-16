@@ -116,7 +116,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                     contentPadding: EdgeInsets.zero,
                     dense: true,
                     title: const Text('诊断日志', style: TextStyle(fontSize: 14)),
-                    subtitle: const Text('记录打印过程，便于排查',
+                    subtitle: const Text('记录请求与返回报文',
                         style: TextStyle(fontSize: 11, color: MikuColors.textSecondary)),
                     value: PrintTrace.enabled,
                     onChanged: (v) async {

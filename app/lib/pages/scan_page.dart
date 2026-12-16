@@ -71,7 +71,7 @@ class _ScanPageState extends State<ScanPage> {
         _loadingCaps = false;
         _capsError = widget.printer.scanProtocols == 0
             ? '这台设备没有扫描单元'
-            : '读不到扫描仪能力，可能只支持私有协议';
+            : '无法获取扫描仪信息';
       });
       return;
     }
@@ -214,7 +214,7 @@ class _ScanPageState extends State<ScanPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('清空扫描'),
+        title: const Text('清空页面'),
         content: Text('清空已扫描的 ${_pages.length} 页？'),
         actions: [
           TextButton(
@@ -244,12 +244,12 @@ class _ScanPageState extends State<ScanPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('离开扫描'),
-        content: Text('有 ${_pages.length} 页尚未导出，离开后将清空暂存'),
+        title: const Text('确认离开'),
+        content: Text('还有 ${_pages.length} 页未导出，离开将丢弃这些页面'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('继续编辑'),
+            child: const Text('留在此页'),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
@@ -352,7 +352,7 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildHint() {
     final hint = _caps?.hintFor(_source) ??
-        (_loadingCaps ? '正在读取扫描仪…' : '这台扫描仪用不了');
+        (_loadingCaps ? '正在读取扫描仪…' : '无法使用扫描仪');
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -365,11 +365,6 @@ class _ScanPageState extends State<ScanPage> {
           const SizedBox(height: 20),
           Text(hint,
               style: const TextStyle(fontSize: 14, color: MikuColors.textSecondary)),
-          if (_source.isFeeder) ...[
-            const SizedBox(height: 6),
-            const Text('扫完一叠会自动停',
-                style: TextStyle(fontSize: 12, color: MikuColors.textSecondary)),
-          ],
         ],
       ),
     );
@@ -454,7 +449,7 @@ class _ScanPageState extends State<ScanPage> {
                       right: 2,
                       top: 2,
                       child: IconButton(
-                        tooltip: '删除这页',
+                        tooltip: '删除此页',
                         icon: const Icon(Icons.cancel, size: 20, color: Colors.black54),
                         onPressed: _busy ? null : () => _removePage(i),
                       ),
@@ -490,7 +485,7 @@ class _ScanPageState extends State<ScanPage> {
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Text(
-                    _status.isEmpty ? '处理中…' : _status,
+                    _status.isEmpty ? '正在处理' : _status,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
@@ -666,7 +661,7 @@ class _ScanPreviewDialogState extends State<_ScanPreviewDialog> {
                   ),
                 ),
                 IconButton(
-                  tooltip: '删除这页',
+                  tooltip: '删除此页',
                   icon: const Icon(Icons.delete_outline, color: Colors.white),
                   onPressed: _deleteCurrent,
                 ),
@@ -696,6 +691,7 @@ class _ZoomableScanPage extends StatefulWidget {
   final ValueChanged<bool> onZoomChanged;
 
   const _ZoomableScanPage({
+    super.key,
     required this.path,
     required this.onZoomChanged,
   });
