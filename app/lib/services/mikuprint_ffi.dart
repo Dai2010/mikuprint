@@ -616,7 +616,7 @@ class MikuPrintCore {
       final addr = buf.address;
       return await Isolate.run(() {
         final core = MikuPrintCore.tryLoad();
-        if (core == null) return 'libmikuprint.so 加载失败';
+        if (core == null) return '打印组件加载失败';
         return core.printRgbaAt(
           addr,
           ip: ip,
@@ -703,7 +703,7 @@ class MikuPrintCore {
       final addr = buf.address;
       return await Isolate.run(() {
         final core = MikuPrintCore.tryLoad();
-        if (core == null) return 'libmikuprint.so 加载失败';
+        if (core == null) return '打印组件加载失败';
         return core.printDocumentAt(
           addr,
           data.length,
@@ -844,7 +844,7 @@ class MikuPrintCore {
     return Isolate.run(() {
       final core = MikuPrintCore.tryLoad();
       if (core == null) {
-        return (job: '', error: 'libmikuprint.so 加载失败');
+        return (job: '', error: '打印组件加载失败');
       }
       return core.scanBeginSync(
         ip: ip,
@@ -896,7 +896,7 @@ class MikuPrintCore {
     return Isolate.run(() {
       final core = MikuPrintCore.tryLoad();
       if (core == null) {
-        return (rc: -1, path: '', error: 'libmikuprint.so 加载失败');
+        return (rc: -1, path: '', error: '打印组件加载失败');
       }
       return core.scanNextSync(ip: ip, jobPath: jobPath, dir: dir, index: index);
     });
@@ -993,7 +993,7 @@ void _scanWorkerEntry(List<Object?> args) {
 
   final core = MikuPrintCore.tryLoad();
   if (core == null) {
-    port.send(<String, Object?>{'type': 'error', 'message': 'libmikuprint.so 加载失败'});
+    port.send(<String, Object?>{'type': 'error', 'message': '打印组件加载失败'});
     return;
   }
   const max = 128;

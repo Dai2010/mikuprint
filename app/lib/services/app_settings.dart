@@ -8,17 +8,30 @@ import '../models/paper.dart';
 import '../models/print_options.dart';
 
 /// 与 pubspec.yaml 的 version 同步改。
-const String kAppVersion = '0.2.0';
+const String kAppVersion = '0.3.0';
 
 /// 应用级默认值：新开一个打印任务时套用，不覆盖用户在打印页里的临时改动。
 class AppSettings {
   final PaperSize paper;
   final ColorMode color;
+  final String activePrinterIp;
 
-  const AppSettings({this.paper = PaperSize.a4, this.color = ColorMode.mono});
+  const AppSettings({
+    this.paper = PaperSize.a4,
+    this.color = ColorMode.mono,
+    this.activePrinterIp = '',
+  });
 
-  AppSettings copyWith({PaperSize? paper, ColorMode? color}) =>
-      AppSettings(paper: paper ?? this.paper, color: color ?? this.color);
+  AppSettings copyWith({
+    PaperSize? paper,
+    ColorMode? color,
+    String? activePrinterIp,
+  }) =>
+      AppSettings(
+        paper: paper ?? this.paper,
+        color: color ?? this.color,
+        activePrinterIp: activePrinterIp ?? this.activePrinterIp,
+      );
 
   static Future<File> _file() async {
     final dir = await getApplicationSupportDirectory();
@@ -38,6 +51,7 @@ class AppSettings {
       return AppSettings(
         paper: paper,
         color: raw['color'] == ColorMode.color.name ? ColorMode.color : ColorMode.mono,
+        activePrinterIp: (raw['activePrinterIp'] as String?) ?? '',
       );
     } catch (_) {
       return const AppSettings();
@@ -48,8 +62,11 @@ class AppSettings {
     try {
       final f = await _file();
       await f.parent.create(recursive: true);
-      await f.writeAsString(
-          jsonEncode({'paper': s.paper.name, 'color': s.color.name}));
+      await f.writeAsString(jsonEncode({
+        'paper': s.paper.name,
+        'color': s.color.name,
+        'activePrinterIp': s.activePrinterIp,
+      }));
     } catch (_) {}
   }
 }

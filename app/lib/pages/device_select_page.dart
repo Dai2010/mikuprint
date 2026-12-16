@@ -9,6 +9,8 @@ import '../models/scanner_caps.dart';
 import '../services/mikuprint_ffi.dart';
 import '../services/network_guard.dart';
 import '../theme/app_theme.dart';
+import '../widgets/brand.dart';
+import 'device_profile_page.dart';
 
 /// 设备页：空态 / 列表 / 扫描中 / 探测结果。
 class DeviceSelectPage extends StatefulWidget {
@@ -31,6 +33,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
   bool _failed = false;
   List<ProbeStep> _steps = const [];
   int _scanFound = 0;
+  int _scanToken = 0;
 
   /// 扫描上限：两分钟后判超时，避免无网段时一直转圈。
   static const _scanBudget = Duration(minutes: 2);
@@ -43,6 +46,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
 
   /// 阶段 1：只有端口扫描与命名，不碰 9100。
   Future<void> _scan() async {
+    final token = ++_scanToken;
     setState(() {
       _error = null;
       _failed = false;
@@ -52,6 +56,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     });
 
     final guard = await NetworkGuard.checkLanScanAllowed();
+    if (!mounted || token != _scanToken) return;
     if (!guard.allowed) {
       setState(() {
         _phase = _Phase.idle;
@@ -64,11 +69,11 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     List<DiscoveredDevice> result;
     try {
       if (_core == null) {
-        throw StateError('核心库未加载');
+        throw StateError('打印组件加载失败');
       }
       result = await MikuPrintCore.scanInBackground(
         onFound: (d) {
-          if (!mounted || d.isCups) return;
+          if (!mounted || token != _scanToken || d.isCups) return;
           setState(() {
             _scanFound++;
             final i = _found.indexWhere((e) => e.ip == d.ip);
@@ -81,7 +86,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         },
       ).timeout(_scanBudget);
     } on TimeoutException {
-      if (!mounted) return;
+      if (!mounted || token != _scanToken) return;
       setState(() {
         _phase = _Phase.idle;
         _failed = true;
@@ -89,7 +94,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       });
       return;
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || token != _scanToken) return;
       setState(() {
         _phase = _Phase.idle;
         _failed = true;
@@ -99,7 +104,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       return;
     }
 
-    if (!mounted) return;
+    if (!mounted || token != _scanToken) return;
     setState(() {
       _found
         ..clear()
@@ -108,11 +113,22 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     });
     if (_found.isEmpty) {
       final subnet = await MikuPrintCore.subnetInBackground();
-      if (!mounted) return;
+      if (!mounted || token != _scanToken) return;
       setState(() {
         _error = subnet.isEmpty ? '未发现打印机' : '未发现打印机（网段 $subnet）';
       });
     }
+  }
+
+  void _cancelScan() {
+    _scanToken++;
+    setState(() {
+      _phase = _Phase.idle;
+      _scanFound = 0;
+      _found.clear();
+      _error = null;
+      _failed = false;
+    });
   }
 
   /// 阶段 2：用户点选后才探测。631 与 9100 同时进行，逐条打勾。
@@ -120,12 +136,10 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     setState(() {
       _phase = _Phase.probing;
       _steps = [
-        const ProbeStep('扫描端口 631 / 9100', status: StepStatus.done),
         const ProbeStep('读取 IPP 属性 (631)', status: StepStatus.running),
         const ProbeStep('探测 Raw 通道 (9100)', status: StepStatus.running),
         ProbeStep('检测扫描单元',
             status: dev.hasScanner ? StepStatus.done : StepStatus.pending),
-        const ProbeStep('汇总能力与格式', status: StepStatus.pending),
       ];
     });
 
@@ -136,7 +150,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     if (core == null) {
       setState(() {
         _phase = _Phase.failed;
-        _error = '核心库未加载';
+        _error = '打印组件加载失败';
       });
       return;
     }
@@ -154,33 +168,30 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     }
     if (!mounted) return;
 
-    _setStep(1, ipp != null ? StepStatus.done : StepStatus.failed,
+    _setStep(0, ipp != null ? StepStatus.done : StepStatus.failed,
         note: ipp?.rawName);
-    _setStep(2, (raw?.rc ?? -1) == 0 ? StepStatus.done : StepStatus.failed,
+    _setStep(1, (raw?.rc ?? -1) == 0 ? StepStatus.done : StepStatus.failed,
         note: raw?.model);
 
     // 扫描单元也在这里判：能取到 eSCL 能力才知道平板/送稿器与双面。
     ScannerCaps? caps;
     if (dev.hasScanner) {
-      _setStep(3, StepStatus.running);
+      _setStep(2, StepStatus.running);
       caps = await MikuPrintCore.scannerCapsInBackground(dev.ip);
       if (!mounted) return;
-      _setStep(3, StepStatus.done,
+      _setStep(2, StepStatus.done,
           note: caps == null ? '支持扫描' : _capsSummary(caps));
     } else {
-      _setStep(3, StepStatus.done, note: '没有扫描单元');
+      _setStep(2, StepStatus.done, note: '没有扫描单元');
     }
 
     final usable = (ipp != null ? PortMask.ipp631 : 0) |
         ((raw?.rc ?? -1) == 0 ? PortMask.raw9100 : 0);
 
     if (usable == 0 && dev.scanProtocols == 0) {
-      _setStep(4, StepStatus.failed);
       setState(() => _phase = _Phase.failed);
       return;
     }
-
-    _setStep(4, StepStatus.done);
 
     final formats = <String>{
       ...?ipp?.formats,
@@ -233,7 +244,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     );
 
     setState(() => _phase = _Phase.idle);
-    await _showProfileSheet(profile, caps);
+    await _showProfilePage(profile, caps);
   }
 
   Future<void> _manualIp() async {
@@ -256,7 +267,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-            child: const Text('探测'),
+            child: const Text('连接'),
           ),
         ],
       ),
@@ -274,7 +285,6 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       _phase = _Phase.probing;
       _steps = [
         ProbeStep('连接 $ip', status: StepStatus.running),
-        const ProbeStep('汇总能力与格式', status: StepStatus.pending),
       ];
     });
     final profile = await MikuPrintCore.probeAddressInBackground(ip);
@@ -291,9 +301,8 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       caps = await MikuPrintCore.scannerCapsInBackground(ip);
     }
     if (!mounted) return;
-    _setStep(1, StepStatus.done);
     setState(() => _phase = _Phase.idle);
-    await _showProfileSheet(profile, caps);
+    await _showProfilePage(profile, caps);
   }
 
   String _capsSummary(ScannerCaps c) {
@@ -312,14 +321,11 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     });
   }
 
-  Future<void> _showProfileSheet(PrinterProfile p, [ScannerCaps? caps]) async {
-    final use = await showModalBottomSheet<bool>(
-      context: context,
-      backgroundColor: MikuColors.card,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+  Future<void> _showProfilePage(PrinterProfile p, [ScannerCaps? caps]) async {
+    final use = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => DeviceProfilePage(profile: p, scanner: caps),
       ),
-      builder: (_) => _ProfileSheet(profile: p, scanner: caps),
     );
     if (use == true && mounted) {
       Navigator.of(context).pop(p);
@@ -330,19 +336,29 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
   Widget build(BuildContext context) {
     final devices = _mergeList();
     return Scaffold(
-      appBar: AppBar(title: const Text('选择设备')),
+      appBar: AppBar(
+        title: const Text('选择设备'),
+        actions: [
+          IconButton(
+            tooltip: '手动输入 IP',
+            icon: const Icon(Icons.edit_location_alt_outlined),
+            onPressed: _phase == _Phase.idle ? _manualIp : null,
+          ),
+        ],
+      ),
       body: Stack(
         children: [
           if (_failed)
-            _ScanFailedState(onRetry: _scan, message: _error)
+            _ScanFailedState(onRetry: _scan, onManual: _manualIp, message: _error)
           else if (devices.isEmpty && _phase == _Phase.idle)
-            _EmptyState(onAdd: _scan, error: _error)
+            _EmptyState(onAdd: _scan, onManual: _manualIp, error: _error)
           else
             ListView(
+              padding: const EdgeInsets.only(top: 12),
               children: [
                 if (_error != null)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
                     child: Text(
                       _error!,
                       style: const TextStyle(color: MikuColors.warn, fontSize: 13),
@@ -350,25 +366,27 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
                   ),
                 ...devices.map((d) {
                   final profile = _profileOf(d.ip);
-                  return _DeviceTile(
-                    title: d.displayName,
-                    subtitle: d.ip,
-                    detail: profile == null
-                        ? d.portLabel
-                        : '${d.ip} · ${profile.protocolLabel}',
-                    warn: profile != null && profile.problemLabel.isNotEmpty,
-                    hasScanner: d.hasScanner || (profile?.hasScanner ?? false),
-                    onTap: () => _probe(d),
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: _DeviceTile(
+                      title: d.displayName,
+                      detail: '${d.ip} · ${profile?.protocolLabel ?? d.portLabel}',
+                      warn: profile != null && profile.problemLabel.isNotEmpty,
+                      hasScanner: d.hasScanner || (profile?.hasScanner ?? false),
+                      onTap: () => _probe(d),
+                    ),
                   );
                 }),
                 const Divider(height: 1),
                 ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 20),
                   leading: const Icon(Icons.add),
-                  title: const Text('添加设备'),
+                  title: const Text('扫描局域网'),
                   onTap: _scan,
                   enabled: _phase == _Phase.idle,
                 ),
                 ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 20),
                   leading: const Icon(Icons.edit_location_alt_outlined),
                   title: const Text('手动输入 IP'),
                   onTap: _manualIp,
@@ -383,15 +401,23 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Image.asset('assets/icons/scanning_lan.png',
-                      height: 160,
-                      errorBuilder: (_, __, ___) => const SizedBox(height: 160)),
-                  const SizedBox(height: 18),
-                  const CircularProgressIndicator(color: MikuColors.primary),
-                  const SizedBox(height: 14),
+                  const StageImage(
+                    asset: 'assets/icons/scanning_lan.png',
+                    height: 160,
+                    fallback: Icons.print_outlined,
+                  ),
+                  const SizedBox(height: 10),
+                  const LanPulse(size: 56),
+                  const SizedBox(height: 10),
                   Text(_scanFound > 0
                       ? '正在扫描局域网… 已发现 $_scanFound 台'
                       : '正在扫描局域网…'),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    onPressed: _cancelScan,
+                    child: const Text('取消',
+                        style: TextStyle(color: Colors.white70, fontSize: 14)),
+                  ),
                 ],
               ),
             ),
@@ -468,36 +494,50 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
 
 class _EmptyState extends StatelessWidget {
   final VoidCallback onAdd;
+  final VoidCallback onManual;
   final String? error;
 
-  const _EmptyState({required this.onAdd, this.error});
+  const _EmptyState({
+    required this.onAdd,
+    required this.onManual,
+    this.error,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Text('未配置打印机', style: TextStyle(fontSize: 17)),
-          const SizedBox(height: 6),
-          const Text('请先添加打印机',
-              style: TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
-          const SizedBox(height: 24),
-          Icon(Icons.print_outlined, size: 120, color: Colors.white.withOpacity(0.25)),
-          const SizedBox(height: 24),
-          FilledButton(
-            onPressed: onAdd,
-            style: FilledButton.styleFrom(
-              backgroundColor: MikuColors.primary,
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const StageImage(
+              asset: 'assets/icons/scanning_lan.png',
+              height: 160,
+              fallback: Icons.print_outlined,
             ),
-            child: const Text('添加设备'),
-          ),
-          if (error != null) ...[
-            const SizedBox(height: 20),
-            Text(error!, style: const TextStyle(color: MikuColors.warn, fontSize: 13)),
+            const SizedBox(height: 22),
+            const Text('未配置打印机', style: TextStyle(fontSize: 17)),
+            const SizedBox(height: 22),
+            FilledButton.icon(
+              onPressed: onAdd,
+              icon: const Icon(Icons.wifi_find, size: 18),
+              label: const Text('扫描局域网'),
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 13),
+              ),
+            ),
+            const SizedBox(height: 6),
+            TextButton(
+              onPressed: onManual,
+              child: const Text('手动输入 IP'),
+            ),
+            if (error != null) ...[
+              const SizedBox(height: 16),
+              Text(error!, style: const TextStyle(color: MikuColors.warn, fontSize: 13)),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -534,7 +574,8 @@ class _StepPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 320,
+      width: double.infinity,
+      constraints: const BoxConstraints(maxWidth: 360),
       margin: const EdgeInsets.symmetric(horizontal: 24),
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
       decoration: BoxDecoration(
@@ -547,10 +588,10 @@ class _StepPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Center(
-            child: Image.asset(
-              failed ? 'assets/icons/failed.png' : 'assets/icons/probing.png',
+            child: StageImage(
+              asset: failed ? 'assets/icons/failed.png' : 'assets/icons/probing.png',
               height: 92,
-              errorBuilder: (_, __, ___) => const SizedBox(height: 92),
+              fallback: failed ? Icons.error_outline : Icons.search,
             ),
           ),
           const SizedBox(height: 10),
@@ -613,9 +654,14 @@ class _StepPanel extends StatelessWidget {
 }
 class _ScanFailedState extends StatelessWidget {
   final VoidCallback onRetry;
+  final VoidCallback onManual;
   final String? message;
 
-  const _ScanFailedState({required this.onRetry, this.message});
+  const _ScanFailedState({
+    required this.onRetry,
+    required this.onManual,
+    this.message,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -623,15 +669,14 @@ class _ScanFailedState extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Image.asset(
-            'assets/icons/failed.png',
+          const StageImage(
+            asset: 'assets/icons/failed.png',
             height: 150,
-            errorBuilder: (_, __, ___) => const Icon(Icons.error_outline,
-                size: 96, color: MikuColors.danger),
+            fallback: Icons.error_outline,
           ),
           const SizedBox(height: 26),
           Text(
-            message ?? '扫描超时请重试扫描',
+            message ?? '扫描超时，请重试',
             style: const TextStyle(fontSize: 15, color: MikuColors.textSecondary),
           ),
           const SizedBox(height: 22),
@@ -641,9 +686,13 @@ class _ScanFailedState extends StatelessWidget {
             label: const Text('重试扫描',
                 style: TextStyle(color: MikuColors.primary, fontSize: 15)),
             style: OutlinedButton.styleFrom(
-              side: const BorderSide(color: MikuColors.primary, width: 1.5),
               padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 13),
             ),
+          ),
+          const SizedBox(height: 6),
+          TextButton(
+            onPressed: onManual,
+            child: const Text('手动输入 IP'),
           ),
         ],
       ),
@@ -653,7 +702,6 @@ class _ScanFailedState extends StatelessWidget {
 
 class _DeviceTile extends StatelessWidget {
   final String title;
-  final String subtitle;
   final String detail;
   final bool warn;
   final bool hasScanner;
@@ -661,7 +709,6 @@ class _DeviceTile extends StatelessWidget {
 
   const _DeviceTile({
     required this.title,
-    required this.subtitle,
     required this.detail,
     this.warn = false,
     this.hasScanner = false,
@@ -672,16 +719,26 @@ class _DeviceTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
+      borderRadius: BorderRadius.circular(MikuRadius.md),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-          color: MikuColors.cardSelected.withOpacity(0.55),
-          border: const Border(bottom: BorderSide(color: MikuColors.divider)),
+          color: MikuColors.card,
+          borderRadius: BorderRadius.circular(MikuRadius.md),
+          border: Border.all(color: MikuColors.divider),
         ),
         child: Row(
           children: [
-            Icon(Icons.print, size: 40, color: Colors.white.withOpacity(0.55)),
-            const SizedBox(width: 16),
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: MikuColors.surfaceElevated,
+                borderRadius: BorderRadius.circular(MikuRadius.input),
+              ),
+              child: Icon(Icons.print, size: 26, color: Colors.white.withOpacity(0.55)),
+            ),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -690,15 +747,20 @@ class _DeviceTile extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     detail,
-                    style: const TextStyle(fontSize: 13, color: MikuColors.textSecondary),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: MikuColors.textSecondary,
+                      fontFeatures: MikuText.tabular,
+                    ),
                   ),
                   if (hasScanner) ...[
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
+                        color: MikuColors.primary.withOpacity(0.08),
                         border: Border.all(color: MikuColors.primary),
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: BorderRadius.circular(MikuRadius.sm),
                       ),
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
@@ -716,101 +778,10 @@ class _DeviceTile extends StatelessWidget {
               ),
             ),
             if (warn) const Icon(Icons.warning_amber, size: 18, color: MikuColors.warn),
-            IconButton(
-              icon: const Icon(Icons.more_vert, color: MikuColors.textSecondary),
-              onPressed: onTap,
-            ),
+            const SizedBox(width: 4),
+            const Icon(Icons.chevron_right, color: MikuColors.textSecondary),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _ProfileSheet extends StatelessWidget {
-  final PrinterProfile profile;
-  final ScannerCaps? scanner;
-
-  const _ProfileSheet({required this.profile, this.scanner});
-
-  String get _scannerLabel {
-    final s = scanner;
-    if (s == null) return '支持扫描';
-    final parts = <String>[
-      if (s.hasPlaten) '平板',
-      if (s.hasAdfSimplex) '送稿器',
-      if (s.hasAdfDuplex) '送稿器双面',
-    ];
-    final r = s.resolutions;
-    if (r.isNotEmpty) {
-      parts.add(r.length == 1 ? '${r.first} dpi' : '${r.first}–${r.last} dpi');
-    }
-    return parts.isEmpty ? '支持扫描' : parts.join(' · ');
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(profile.displayName, style: const TextStyle(fontSize: 18)),
-            const SizedBox(height: 4),
-            Text(profile.ip, style: const TextStyle(color: MikuColors.textSecondary)),
-            const SizedBox(height: 18),
-            _Row(label: '协议', value: profile.protocolLabel),
-            _Row(label: '首选通道', value: profile.preferredLabel),
-            _Row(label: '支持格式', value: profile.formatLabel),
-            if (profile.mediaSizes.isNotEmpty)
-              _Row(label: '纸张', value: profile.mediaSizes.take(4).join(' / ')),
-            if (profile.resolutions.isNotEmpty)
-              _Row(
-                  label: '分辨率',
-                  value: '${profile.resolutions.join(' / ')} dpi'),
-            _Row(label: '双面', value: profile.duplexLabel),
-            _Row(label: '色彩', value: profile.colorLabel),
-            if (profile.hasScanner) _Row(label: '扫描', value: _scannerLabel),
-            _Row(label: '状态', value: profile.runState),
-            if (profile.status.isNotEmpty && !profile.status.startsWith('none'))
-              _Row(label: '详情', value: profile.status),
-            const SizedBox(height: 18),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                style: FilledButton.styleFrom(backgroundColor: MikuColors.primary),
-                onPressed: () => Navigator.of(context).pop(true),
-                child: const Text('使用此设备'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _Row extends StatelessWidget {
-  final String label;
-  final String value;
-
-  const _Row({required this.label, required this.value});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 84,
-            child: Text(label, style: const TextStyle(color: MikuColors.textSecondary, fontSize: 13)),
-          ),
-          Expanded(child: Text(value, style: const TextStyle(fontSize: 13))),
-        ],
       ),
     );
   }
