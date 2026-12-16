@@ -42,10 +42,10 @@ class MikuWordmark extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        const Text.rich(
+        Text.rich(
           TextSpan(
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-            children: [
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+            children: const [
               TextSpan(text: 'miku', style: TextStyle(color: MikuColors.primary)),
               TextSpan(text: 'print', style: TextStyle(color: Colors.white)),
             ],
