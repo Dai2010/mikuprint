@@ -18,12 +18,39 @@
 
 #include "ipp_print.h"
 #include <math.h>
+#include <pthread.h>
 #include "ipphelper.h"
 #include "wprint_debug.h"
 
 #include "plugins/media.h"
 
 #define TAG "ipp_print"
+
+/* Last transport result of the current print job; read by the compat wrapper. */
+static pthread_mutex_t g_status_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_last_ipp_status = -1;
+static int g_last_http_status = -1;
+static int g_data_started = 0;
+static int g_got_response = 0;
+
+static void record_status(int ipp_status, int http_status)
+{
+    pthread_mutex_lock(&g_status_lock);
+    if (ipp_status >= 0) g_last_ipp_status = ipp_status;
+    if (http_status > 0) g_last_http_status = http_status;
+    pthread_mutex_unlock(&g_status_lock);
+}
+
+void ipp_print_last_status(int *ipp_status, int *http_status, int *data_started,
+        int *got_response)
+{
+    pthread_mutex_lock(&g_status_lock);
+    if (ipp_status) *ipp_status = g_last_ipp_status;
+    if (http_status) *http_status = g_last_http_status;
+    if (data_started) *data_started = g_data_started;
+    if (got_response) *got_response = g_got_response;
+    pthread_mutex_unlock(&g_status_lock);
+}
 
 static status_t _init(const ifc_print_job_t *this_p, const char *printer_address, int port,
         const char *printer_uri, bool use_secure_uri);
@@ -90,6 +117,12 @@ static status_t _init(const ifc_print_job_t *this_p, const char *printer_address
     if (ipp_job->http != NULL) {
         httpClose(ipp_job->http);
     }
+    pthread_mutex_lock(&g_status_lock);
+    g_last_ipp_status = -1;
+    g_last_http_status = -1;
+    g_data_started = 0;
+    g_got_response = 0;
+    pthread_mutex_unlock(&g_status_lock);
 
     if ((printer_uri == NULL) || (strlen(printer_uri) == 0)) {
         printer_uri = DEFAULT_IPP_URI_RESOURCE;
@@ -471,10 +504,15 @@ static status_t _validate_job(const ifc_print_job_t *this_p, wprint_job_params_t
                 ipp_job->printer_uri))
                 == NULL) {
             ipp_status = cupsLastError();
+            record_status((int)ipp_status, (int)httpGetStatus(ipp_job->http));
             LOGE("_validate_job:  validatePrintJob:  response is null:  ipp_status %d %s",
                     ipp_status, ippErrorString(ipp_status));
         } else {
-            ipp_status = cupsLastError();
+            ipp_status = (ipp_status_t)ippGetStatusCode(response);
+            record_status((int)ipp_status, (int)httpGetStatus(ipp_job->http));
+            pthread_mutex_lock(&g_status_lock);
+            g_got_response = 1;
+            pthread_mutex_unlock(&g_status_lock);
             LOGI("_validate_job: %s ipp_status %d  %x received:", ippOpString(IPP_VALIDATE_JOB),
                     ipp_status, ipp_status);
             ipp_attribute_t *attrptr;
@@ -487,8 +525,9 @@ static status_t _validate_job(const ifc_print_job_t *this_p, wprint_job_params_t
         }
 
         LOGD("_validate_job : ipp_status: %d", ipp_status);
-        if (strncmp(ippErrorString(ipp_status), ippErrorString(IPP_OK),
-                strlen(ippErrorString(IPP_OK))) == 0) {
+        if (ipp_status == IPP_STATUS_OK ||
+            strncmp(ippErrorString(ipp_status), ippErrorString(IPP_OK),
+                    strlen(ippErrorString(IPP_OK))) == 0) {
             result = OK;
         } else {
             result = ERROR;
@@ -522,6 +561,9 @@ static status_t _start_job(const ifc_print_job_t *this_p, const wprint_job_param
         ipp_job = IMPL(ipp_print_job_t, ifc, this_p);
 
         ipp_job->useragent = NULL;
+        pthread_mutex_lock(&g_status_lock);
+        g_got_response = 0;
+        pthread_mutex_unlock(&g_status_lock);
         if ((job_params->useragent != NULL) && (strlen(job_params->useragent) > 0)) {
             ipp_job->useragent = job_params->useragent;
         }
@@ -535,6 +577,7 @@ static status_t _start_job(const ifc_print_job_t *this_p, const wprint_job_param
             httpSetDefaultField(ipp_job->http, HTTP_FIELD_USER_AGENT, ipp_job->useragent);
         }
         ipp_job->status = cupsSendRequest(ipp_job->http, request, ipp_job->http_resource, 0);
+        record_status((int)cupsLastError(), (int)httpGetStatus(ipp_job->http));
         if (ipp_job->status != HTTP_CONTINUE) {
             failed_count++;
             if ((failed_count == 1) &&
@@ -544,6 +587,9 @@ static status_t _start_job(const ifc_print_job_t *this_p, const wprint_job_param
                 // We will retry for one of these failures since we could have just
                 // lost our connection to the server and cups will not always attempt
                 // a reconnect for us.
+                pthread_mutex_lock(&g_status_lock);
+                g_got_response = 0;
+                pthread_mutex_unlock(&g_status_lock);
                 ippDelete(request);
                 continue;
             }
@@ -578,6 +624,13 @@ static int _send_data(const ifc_print_job_t *this_p, const char *buffer, size_t 
             httpSetDefaultField(ipp_job->http, HTTP_FIELD_USER_AGENT, ipp_job->useragent);
         }
         ipp_job->status = cupsWriteRequestData(ipp_job->http, buffer, length);
+        if (ipp_job->status == HTTP_CONTINUE) {
+            pthread_mutex_lock(&g_status_lock);
+            g_data_started = 1;
+            pthread_mutex_unlock(&g_status_lock);
+        } else {
+            record_status((int)cupsLastError(), (int)httpGetStatus(ipp_job->http));
+        }
     }
     return ((ipp_job->status == HTTP_CONTINUE) ? length : (int) ERROR);
 }
@@ -611,21 +664,31 @@ static status_t _end_job(const ifc_print_job_t *this_p) {
     ipp_job->status = cupsWriteRequestData(ipp_job->http, buffer, 0);
 
     if (ipp_job->status != HTTP_CONTINUE) {
+        record_status((int)cupsLastError(), (int)httpGetStatus(ipp_job->http));
         LOGE("Error: from cupsWriteRequestData http.fd %d:  status %d",
                 ipp_job->http->fd, ipp_job->status);
     } else {
         result = OK;
         LOGD("0 length Bytes sent, status %d", ipp_job->status);
         response = cupsGetResponse(ipp_job->http, ipp_job->http_resource);
-
-        if ((attrptr = ippFindAttribute(response, "job-id", IPP_TAG_INTEGER)) == NULL) {
-            LOGE("sent cupsGetResponse %s job id is null; received", ippOpString(op));
+        if (response == NULL) {
+            record_status((int)cupsLastError(), (int)httpGetStatus(ipp_job->http));
+            result = ERROR;
         } else {
-            job_id = ippGetInteger(attrptr, 0);
-            LOGI("sent cupsGetResponse %s job_id %d; received", ippOpString(op), job_id);
-        }
-
-        if (response != NULL) {
+            ipp_status_t final_status = (ipp_status_t)ippGetStatusCode(response);
+            record_status((int)final_status, HTTP_STATUS_OK);
+            pthread_mutex_lock(&g_status_lock);
+            g_got_response = 1;
+            pthread_mutex_unlock(&g_status_lock);
+            if (final_status != IPP_STATUS_OK) {
+                result = ERROR;
+            }
+            if ((attrptr = ippFindAttribute(response, "job-id", IPP_TAG_INTEGER)) == NULL) {
+                LOGE("sent cupsGetResponse %s job id is null; received", ippOpString(op));
+            } else {
+                job_id = ippGetInteger(attrptr, 0);
+                LOGI("sent cupsGetResponse %s job_id %d; received", ippOpString(op), job_id);
+            }
             for (attrptr = ippFirstAttribute(response); attrptr; attrptr = ippNextAttribute(
                     response)) {
                 print_attr(attrptr);

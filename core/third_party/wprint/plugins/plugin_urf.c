@@ -6,11 +6,14 @@
  * embedded MuPDF bridge and encoded by core/src/urf.c (which keeps the
  * 600 dpi output rule).
  */
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "ifc_print_job.h"
 #include "mime_types.h"
 #include "wprint_debug.h"
+#include "wprint_image.h"
 #include "mikuprint.h"
 #include "urf.h"
 
@@ -24,6 +27,7 @@ typedef struct {
 
 static const char *_mime_types[] = {
         MIME_TYPE_PDF,
+        MIME_TYPE_KP_PIXMAP,
         NULL};
 
 static const char *_print_formats[] = {
@@ -51,12 +55,49 @@ static int _start_job(wJob_t job_handle, const ifc_wprint_t *wprint_ifc_p,
     return OK;
 }
 
+static int _print_pixmap(plugin_data_t *priv, const char *pathname) {
+    FILE *f = fopen(pathname, "rb");
+    if (!f) return ERROR;
+    unsigned w = 0, h = 0;
+    int dpi = 0;
+    long off = 0;
+    if (wprint_ppm_parse(f, &w, &h, &dpi, &off) != 0) {
+        fclose(f);
+        return ERROR;
+    }
+    size_t n = (size_t) w * h;
+    if (n == 0 || n > (size_t) 64 * 1024 * 1024) {
+        fclose(f);
+        return ERROR;
+    }
+    uint8_t *rgb = (uint8_t *) malloc(n * 3);
+    if (!rgb) {
+        fclose(f);
+        return ERROR;
+    }
+    if (fseek(f, off, SEEK_SET) != 0 || fread(rgb, 1, n * 3, f) != n * 3) {
+        free(rgb);
+        fclose(f);
+        return ERROR;
+    }
+    fclose(f);
+    kp_buf_t out = {0};
+    int result = ERROR;
+    if (kp_urf_encode_rgb(rgb, (int) w, (int) h, dpi, 1, &out) == 0 && out.len > 0 &&
+        priv->print_ifc->send_data(priv->print_ifc, out.p, (int) out.len) == (int) out.len)
+        result = OK;
+    kp_buf_free(&out);
+    free(rgb);
+    return result;
+}
+
 static int _print_page(wprint_job_params_t *job_params, const char *mime_type,
         const char *pathname) {
-    (void) mime_type;
     if (job_params == NULL || pathname == NULL) return ERROR;
     plugin_data_t *priv = (plugin_data_t *) job_params->plugin_data;
     if (priv == NULL || priv->print_ifc == NULL) return ERROR;
+    if (mime_type != NULL && strcmp(mime_type, MIME_TYPE_KP_PIXMAP) == 0)
+        return _print_pixmap(priv, pathname);
 
     char err[128] = "";
     kp_pdf_t *doc = kp_pdf_open_file(pathname, err, sizeof err);

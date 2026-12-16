@@ -62,8 +62,8 @@ def ipp_attr(tag, name, *values):
     return bytes(out)
 
 
-def ipp_msg(status, reqid, attrs=b"", group=b"\x04"):
-    hdr = b"\x01\x01" + struct.pack(">H", status) + reqid
+def ipp_msg(status, reqid, attrs=b"", group=b"\x04", ver=b"\x01\x01"):
+    hdr = ver + struct.pack(">H", status) + reqid
     op = b"\x01" + ipp_attr(0x47, "attributes-charset", b"utf-8") + \
          ipp_attr(0x48, "attributes-natural-language", b"en")
     return hdr + op + group + attrs + b"\x03"
@@ -71,6 +71,7 @@ def ipp_msg(status, reqid, attrs=b"", group=b"\x04"):
 
 def printer_attrs():
     a = b""
+    a += ipp_attr(0x44, "ipp-versions-supported", b"1.1", b"2.0")
     a += ipp_attr(0x42, "printer-name", b"Mock Printer")
     a += ipp_attr(0x41, "printer-make-and-model", b"Mock Model X")
     a += ipp_attr(0x45, "printer-uuid", b"uuid:11111111-2222-3333-4444-555555555555")
@@ -100,11 +101,11 @@ def printer_attrs():
     return a
 
 
-def print_job_response(reqid, status=0x0000):
+def print_job_response(reqid, status=0x0000, ver=b"\x01\x01"):
     attrs = ipp_attr(0x21, "job-id", ipp_val_int(1))
-    attrs += ipp_attr(0x23, "job-state", ipp_val_enum(3))
+    attrs += ipp_attr(0x23, "job-state", ipp_val_enum(9))
     attrs += ipp_attr(0x44, "job-state-reasons", b"none")
-    return ipp_msg(status, reqid, attrs, group=b"\x02")
+    return ipp_msg(status, reqid, attrs, group=b"\x02", ver=ver)
 
 
 class MockState:
@@ -116,6 +117,7 @@ class MockState:
     chunked_probe = False
     http_fail = 0
     drop_print_response = False
+    job_polls = 0
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -150,6 +152,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return True
 
     def _read_body(self):
+        te = self.headers.get("Transfer-Encoding", "")
+        if "chunked" in te.lower():
+            data = b""
+            while True:
+                line = self.rfile.readline().strip()
+                if not line:
+                    break
+                n = int(line.split(b";")[0], 16)
+                if n == 0:
+                    self.rfile.readline()
+                    break
+                data += self.rfile.read(n)
+                self.rfile.read(2)
+            return data
         length = int(self.headers.get("Content-Length", "0"))
         data = b""
         if length:
@@ -167,10 +183,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        ver = body[0:2]
         reqid = body[4:8]
         opcode = struct.unpack(">H", body[2:4])[0]
         if opcode == 0x000B:  # Get-Printer-Attributes
-            resp = ipp_msg(0x0000, reqid, printer_attrs(), group=b"\x04")
+            resp = ipp_msg(0x0000, reqid, printer_attrs(), group=b"\x04", ver=ver)
             self.send_response(200)
             self.send_header("Content-Type", "application/ipp")
             if MockState.chunked_probe:
@@ -188,6 +205,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(resp)
             return
 
+        if opcode == 0x0004:  # Validate-Job
+            MockState.job_polls = 0
+            status = MockState.print_statuses.pop(0) if MockState.print_statuses else 0x0000
+            if status == 0x0507:
+                MockState.print_statuses.insert(0, 0x0000)
+            resp = print_job_response(reqid, status, ver=ver)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/ipp")
+            self.send_header("Content-Length", str(len(resp)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
         if opcode == 0x0002:  # Print-Job
             if MockState.http_fail:
                 self.send_response(MockState.http_fail)
@@ -201,7 +232,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status = MockState.print_statuses.pop(0) if MockState.print_statuses else 0x0000
             if status == 0x0000:
                 MockState.print_docs.append(body)
-            resp = print_job_response(reqid, status)
+            resp = print_job_response(reqid, status, ver=ver)
             self.send_response(200)
             self.send_header("Content-Type", "application/ipp")
             self.send_header("Content-Length", str(len(resp)))
@@ -210,7 +241,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(resp)
             return
 
-        resp = ipp_msg(0x0501, reqid)  # operation-not-supported
+        if opcode == 0x000A or opcode == 0x0009:  # Get-Jobs / Get-Job-Attributes
+            if opcode == 0x0009:
+                MockState.job_polls += 1
+                jstate = 5 if MockState.job_polls <= 1 else 9
+            else:
+                jstate = 5
+            attrs = ipp_attr(0x21, "job-id", ipp_val_int(1))
+            attrs += ipp_attr(0x23, "job-state", ipp_val_enum(jstate))
+            attrs += ipp_attr(0x44, "job-state-reasons", b"none")
+            resp = ipp_msg(0x0000, reqid, attrs, group=b"\x02", ver=ver)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/ipp")
+            self.send_header("Content-Length", str(len(resp)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        resp = ipp_msg(0x0501, reqid, ver=ver)  # operation-not-supported
         self.send_response(200)
         self.send_header("Content-Type", "application/ipp")
         self.send_header("Content-Length", str(len(resp)))
@@ -287,6 +336,39 @@ def check_mdns_query():
         assert qclass & 0x7fff == 1, qclass
     assert off == len(q), (off, len(q))
     assert "_ipp._tcp.local" in names and "_pdl-datastream._tcp.local" in names
+
+
+def check_plan():
+    # IPP 631 不由该规划层处理。
+    r = run("plan", "631", "PDF,URF,PWG,PCLm")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "count=0" in r.stdout and "设备未声明可用格式" in r.stdout, r.stdout
+
+    r = run("plan", "both", "PCL5,PCL6,PS,PWG,PDF")
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = r.stdout.strip().splitlines()
+    assert lines[0] == "count=4", r.stdout
+    assert lines[1] == "1 PCL5 raw", r.stdout
+    assert lines[2] == "2 PCL6 raw", r.stdout
+    assert lines[3] == "3 PS raw", r.stdout
+    assert lines[4] == "4 PWG raw", r.stdout
+    assert all(" ipp" not in ln for ln in lines[1:5]), r.stdout
+
+    r = run("plan", "both", "PCL5,PCL6,PS,PWG", "PWG")
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = r.stdout.strip().splitlines()
+    assert lines[1] == "1 PWG raw", r.stdout
+    assert lines[2] == "2 PCL6 raw", r.stdout
+    assert lines[4] == "4 PCL5 raw", r.stdout
+
+    # 记住的格式不得越过当前声明。
+    r = run("plan", "9100", "PWG", "PCL5")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "count=1" in r.stdout and "1 PWG raw" in r.stdout, r.stdout
+
+    r = run("plan", "9100", "none")
+    assert r.returncode == 0 and "count=0" in r.stdout, r.stdout
+    assert "设备未声明可用格式" in r.stdout, r.stdout
 
 
 def check_raw_pdl_merge(tmp):
@@ -375,6 +457,7 @@ def check_ipp(tmp):
         assert "media     : iso_a4_210x297mm na_letter_8.5x11in" in out, out
         assert "cmode     : color monochrome" in out, out
         assert "res       : 300 600" in out, out
+        assert "state     : 3 Ready" in out, out
         assert "pdf=1 pclm=1 pwg=1 urf=1" in out, out
         assert MockState.auth_seen > 0, "Digest auth was not attempted"
 
@@ -454,6 +537,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         check_encode(tmp)
         check_mdns_query()
+        check_plan()
         if port_free(TEST_RAW_PORT):
             check_raw_pdl_merge(tmp)
         if port_free(TEST_IPP_PORT):

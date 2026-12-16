@@ -127,6 +127,60 @@ static int cmd_probe_dev(int argc, char **argv)
     return 0;
 }
 
+static uint32_t parse_fmt_list(const char *s)
+{
+    if (!s || !*s || !strcmp(s, "none") || !strcmp(s, "0"))
+        return KP_FMT_NONE;
+    uint32_t mask = 0;
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", s);
+    char *save = NULL;
+    for (char *t = strtok_r(buf, ",+ ", &save); t; t = strtok_r(NULL, ",+ ", &save)) {
+        if (!strcasecmp(t, "URF")) mask |= KP_FMT_URF;
+        else if (!strcasecmp(t, "PWG")) mask |= KP_FMT_PWG;
+        else if (!strcasecmp(t, "PCLM")) mask |= KP_FMT_PCLM;
+        else if (!strcasecmp(t, "PDF")) mask |= KP_FMT_PDF;
+        else if (!strcasecmp(t, "PCL6")) mask |= KP_FMT_PCL6;
+        else if (!strcasecmp(t, "PCL5")) mask |= KP_FMT_PCL5;
+        else if (!strcasecmp(t, "HBP")) mask |= KP_FMT_HBP;
+        else if (!strcasecmp(t, "PS")) mask |= KP_FMT_PS;
+    }
+    return mask;
+}
+
+/* 离线测试用：只跑纯函数规划层，不碰网络。 */
+static int cmd_plan(int argc, char **argv)
+{
+    if (argc < 4) {
+        fprintf(stderr, "用法: kpcli plan <631|9100|both> <formats> [learned]\n");
+        return 1;
+    }
+    uint8_t protocol = 0;
+    if (!strcmp(argv[2], "631"))
+        protocol = KP_PORT_IPP_631;
+    else if (!strcmp(argv[2], "9100"))
+        protocol = KP_PORT_RAW_9100;
+    else
+        protocol = KP_PORT_IPP_631 | KP_PORT_RAW_9100;
+
+    uint32_t formats = parse_fmt_list(argv[3]);
+    uint32_t learned = argc > 4 ? parse_fmt_list(argv[4]) : 0;
+    kp_device_profile_t prof;
+    memset(&prof, 0, sizeof prof);
+    prof.supported_formats = formats;
+
+    kp_print_plan_t plan;
+    kp_plan_print(&prof, protocol, formats, learned, &plan);
+    printf("count=%d\n", plan.count);
+    for (int i = 0; i < plan.count; i++) {
+        printf("%d %s %s\n", i + 1,
+               kp_format_name(plan.items[i].format),
+               plan.items[i].transport == KP_TRANSPORT_RAW ? "raw" : "ipp");
+    }
+    printf("error=%s\n", plan.error);
+    return 0;
+}
+
 /* 离线测试用：把 mDNS 查询报文打印成十六进制。 */
 static int cmd_mdnsquery(void)
 {
@@ -606,11 +660,14 @@ static int cmd_pdfrender(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+    const char *logp = getenv("KP_LOG");
+    if (logp && *logp) kp_log_enable(logp);
     if (argc < 2) {
         fprintf(stderr,
                 "用法: kpcli scan [a.b.c.0/24] | kpcli probe <ip>\n"
                 "      kpcli probe-dev <ip> <631|9100|both> [pdl] [rp]\n"
                 "      kpcli mdnsquery\n"
+                "      kpcli plan <631|9100|both> <formats> [learned]\n"
                 "      kpcli scan-cap <ip>\n"
                 "      kpcli scan-run <ip> [platen|adf|adf-duplex] [dpi] [outdir]\n"
                 "      kpcli print <ip> <文件> [mime]\n"
@@ -632,6 +689,8 @@ int main(int argc, char **argv)
         return cmd_probe_dev(argc, argv);
     if (strcmp(argv[1], "mdnsquery") == 0)
         return cmd_mdnsquery();
+    if (strcmp(argv[1], "plan") == 0)
+        return cmd_plan(argc, argv);
     if (strcmp(argv[1], "scan-cap") == 0)
         return cmd_scan_cap(argc, argv);
     if (strcmp(argv[1], "scan-run") == 0)

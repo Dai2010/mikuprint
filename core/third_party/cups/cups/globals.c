@@ -48,6 +48,9 @@ static _cups_mutex_t	cups_global_mutex = _CUPS_MUTEX_INITIALIZER;
 static void		cups_fix_path(char *path);
 #endif /* _WIN32 */
 static _cups_globals_t	*cups_globals_alloc(void);
+static const char *kp_no_password(const char *prompt, http_t *http,
+                                  const char *method, const char *resource,
+                                  void *user_data);
 #if defined(HAVE_PTHREAD_H) || defined(_WIN32)
 static void		cups_globals_free(_cups_globals_t *g);
 #endif /* HAVE_PTHREAD_H || _WIN32 */
@@ -177,6 +180,14 @@ DllMain(HINSTANCE hinst,		/* I - DLL module handle */
  * 'cups_globals_alloc()' - Allocate and initialize global data.
  */
 
+static const char *kp_no_password(const char *prompt, http_t *http,
+                                  const char *method, const char *resource,
+                                  void *user_data)
+{
+  (void)prompt; (void)http; (void)method; (void)resource; (void)user_data;
+  return "";
+}
+
 static _cups_globals_t *		/* O - Pointer to global data */
 cups_globals_alloc(void)
 {
@@ -201,7 +212,7 @@ cups_globals_alloc(void)
   */
 
   cg->encryption     = (http_encryption_t)-1;
-  cg->password_cb    = (cups_password_cb2_t)_cupsGetPassword;
+  cg->password_cb    = kp_no_password;
   cg->trust_first    = -1;
   cg->any_root       = -1;
   cg->expired_certs  = -1;

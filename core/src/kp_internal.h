@@ -28,11 +28,6 @@ int  kp_buf_addf(kp_buf_t *b, const char *fmt, ...);
 /* Decode a Transfer-Encoding: chunked body in place. Returns 0 on success. */
 int  kp_dechunk(kp_buf_t *b);
 
-/* IPP Print-Job with the document appended after the attribute group. */
-int kp_ipp_send_document(const char *ip, const char *path, const char *fmt,
-                         const uint8_t *data, size_t len, int copies, int duplex,
-                         int *ipp_status, char *err, size_t errsz);
-
 /* TCP helpers. */
 int  kp_tcp_connect(const char *ip, int port, int timeout_ms);
 int  kp_tcp_send_all(int fd, const void *data, size_t n);
@@ -64,9 +59,16 @@ void kp_log_line(const char *fmt, ...);
 void kp_wprint_log(const char *tag, const char *fmt, ...);
 void kp_log_blob(const char *tag, const void *data, size_t n);
 
+/* 能力合并（caps.c）。 */
+void kp_cap_profile_merge(kp_device_profile_t *dst,
+                          const kp_device_profile_t *src, uint8_t source);
+void kp_cap_derive_flags(kp_device_profile_t *p);
+
 /* IPP. */
 int kp_ipp_get_attributes(const char *ip, int timeout_ms,
                           kp_device_profile_t *out);
+int kp_ipp_get_attributes_path(const char *ip, const char *path, int timeout_ms,
+                               kp_device_profile_t *out);
 int kp_ipp_state_only(const char *ip, int timeout_ms,
                       char *status, size_t status_sz,
                       uint8_t *accepting);
@@ -88,7 +90,13 @@ int kp_wprint_dump(const char *path, const char *fmt, const uint8_t *rgba,
 int kp_raw9100_send_file(const char *ip, const char *lang,
                          const uint8_t *data, size_t len);
 
-/* Raw 9100 PJL probe. */int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
+/* Raw 9100 PJL probe. */
+uint32_t kp_parse_pdl_formats(const char *pdl);
+int kp_raw9100_probe_ex(const char *ip, const char *mdns_pdl, int timeout_ms,
+                        char *model, size_t model_sz, uint32_t *formats,
+                        uint8_t *format_source,
+                        int32_t *state, char *state_msg, size_t state_sz);
+int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
                      char *model, size_t model_sz,
                      uint32_t *formats,
                      int32_t *state, char *state_msg, size_t state_sz);

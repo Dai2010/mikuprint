@@ -62,7 +62,7 @@ static uint32_t parse_cmd_field(const char *resp)
 }
 
 /* mDNS 的 pdl= 是 mime 列表，同样是设备自述。 */
-static uint32_t parse_pdl(const char *pdl)
+uint32_t kp_parse_pdl_formats(const char *pdl)
 {
     uint32_t f = KP_FMT_NONE;
     if (!pdl || !*pdl)
@@ -157,14 +157,17 @@ static void parse_status(const char *resp, int32_t *state, char *msg, size_t msg
         *state = 5;
 }
 
-int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
-                     char *model, size_t model_sz, uint32_t *formats,
-                     int32_t *state, char *state_msg, size_t state_sz)
+int kp_raw9100_probe_ex(const char *ip, const char *mdns_pdl, int timeout_ms,
+                        char *model, size_t model_sz, uint32_t *formats,
+                        uint8_t *format_source,
+                        int32_t *state, char *state_msg, size_t state_sz)
 {
     if (model && model_sz)
         model[0] = '\0';
     if (formats)
         *formats = KP_FMT_NONE;
+    if (format_source)
+        *format_source = KP_CAP_SRC_NONE;
     if (state)
         *state = 0;
     if (state_msg && state_sz)
@@ -192,17 +195,33 @@ int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
     if (resp.p)
         parse_status(resp.p, state, state_msg, state_sz);
 
-    /* 只采信设备自述（CMD: / pdl=）；都没有就留空，
-     * 打印时按通用能力链尝试并记忆，不按型号猜。 */
-    if (formats) {
-        uint32_t f = KP_FMT_NONE;
-        if (resp.p)
-            f |= parse_cmd_field(resp.p);
-        f |= parse_pdl(mdns_pdl);
-        *formats = f;
+    /* 只采信设备自述（CMD: / pdl=）。mDNS pdl 优先级高于 1284 CMD。 */
+    uint32_t f_cmd = resp.p ? parse_cmd_field(resp.p) : KP_FMT_NONE;
+    uint32_t f_pdl = kp_parse_pdl_formats(mdns_pdl);
+    uint32_t f = KP_FMT_NONE;
+    uint8_t src = KP_CAP_SRC_NONE;
+    if (f_pdl) {
+        f = f_pdl;
+        src = KP_CAP_SRC_MDNS;
+    } else if (f_cmd) {
+        f = f_cmd;
+        src = KP_CAP_SRC_1284;
     }
+    if (formats)
+        *formats = f;
+    if (format_source)
+        *format_source = src;
 
     kp_buf_free(&resp);
     /* 连得上就算 9100 可用：有的机型不回 PJL，但 raw 照样能收作业。 */
     return 0;
+}
+
+int kp_raw9100_probe(const char *ip, const char *mdns_pdl, int timeout_ms,
+                     char *model, size_t model_sz, uint32_t *formats,
+                     int32_t *state, char *state_msg, size_t state_sz)
+{
+    uint8_t src = KP_CAP_SRC_NONE;
+    return kp_raw9100_probe_ex(ip, mdns_pdl, timeout_ms, model, model_sz,
+                               formats, &src, state, state_msg, state_sz);
 }

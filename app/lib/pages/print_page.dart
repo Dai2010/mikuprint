@@ -641,23 +641,7 @@ class _PrintPageState extends State<PrintPage> {
     return (data.buffer.asUint8List(), w, h);
   }
 
-  int _formatsMask() {
-    const bits = {
-      'URF': 1 << 0,
-      'PWG': 1 << 1,
-      'PCLm': 1 << 2,
-      'PDF': 1 << 3,
-      'PCL6': 1 << 4,
-      'PCL5': 1 << 5,
-      'HBP': 1 << 6,
-      'PS': 1 << 7,
-    };
-    var mask = 0;
-    for (final f in widget.printer.formats) {
-      mask |= bits[f] ?? 0;
-    }
-    return mask;
-  }
+  int _formatsMask() => widget.printer.formatMask;
 
   Future<void> _advance(String stage, double to) async {
     if (!mounted) return;

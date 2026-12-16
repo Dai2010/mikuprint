@@ -169,6 +169,9 @@ typedef struct _image_decode_ifc_st {
  */
 const image_decode_ifc_t *wprint_image_get_decode_ifc(wprint_image_info_t *image_info);
 
+/* Parse the internal P6 header: "P6 <dpi> <w> <h> 255". */
+int wprint_ppm_parse(FILE *f, unsigned *w, unsigned *h, int *dpi, long *data_off);
+
 /*
  * Initializes image_info with supplied parameters
  */

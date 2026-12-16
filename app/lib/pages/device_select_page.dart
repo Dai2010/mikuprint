@@ -130,9 +130,6 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
     });
 
     final core = _core;
-    PrinterProfile? ipp;
-    RawProbeResult? raw;
-
     if (core == null) {
       setState(() {
         _phase = _Phase.failed;
@@ -141,23 +138,34 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       return;
     }
 
+    // 扫描发现、手动输入与已保存设备共用 C 侧的同一套能力合并路径。
+    PrinterProfile? profile;
     try {
-      final r = await Future.wait([
-        MikuPrintCore.ippInBackground(dev.ip),
-        MikuPrintCore.rawInBackground(dev.ip, mdnsPdl: dev.mdnsPdl),
-      ]).timeout(const Duration(seconds: 20));
-      ipp = r[0] as PrinterProfile?;
-      raw = r[1] as RawProbeResult;
+      profile = await MikuPrintCore.probeInBackground(dev)
+          .timeout(const Duration(seconds: 25));
     } on TimeoutException {
-      ipp = null;
-      raw = (rc: -1, model: '', formats: 0, state: 0, stateMessage: '');
+      profile = null;
     }
     if (!mounted) return;
 
-    _setStep(1, ipp != null ? StepStatus.done : StepStatus.failed,
-        note: ipp?.rawName);
-    _setStep(2, (raw?.rc ?? -1) == 0 ? StepStatus.done : StepStatus.failed,
-        note: raw?.model);
+    if (profile == null) {
+      _setStep(1, StepStatus.failed);
+      _setStep(2, StepStatus.failed);
+      _setStep(4, StepStatus.failed);
+      setState(() => _phase = _Phase.failed);
+      return;
+    }
+
+    _setStep(1,
+        (profile.usableProtocols & PortMask.ipp631) != 0
+            ? StepStatus.done
+            : StepStatus.failed,
+        note: profile.rawName);
+    _setStep(2,
+        (profile.usableProtocols & PortMask.raw9100) != 0
+            ? StepStatus.done
+            : StepStatus.failed,
+        note: profile.model);
 
     // 扫描单元也在这里判：能取到 eSCL 能力才知道平板/送稿器与双面。
     ScannerCaps? caps;
@@ -171,66 +179,13 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       _setStep(3, StepStatus.done, note: '没有扫描单元');
     }
 
-    final usable = (ipp != null ? PortMask.ipp631 : 0) |
-        ((raw?.rc ?? -1) == 0 ? PortMask.raw9100 : 0);
-
-    if (usable == 0 && dev.scanProtocols == 0) {
+    if (profile.usableProtocols == 0 && dev.scanProtocols == 0) {
       _setStep(4, StepStatus.failed);
       setState(() => _phase = _Phase.failed);
       return;
     }
 
     _setStep(4, StepStatus.done);
-
-    final formats = <String>{
-      ...?ipp?.formats,
-      ...decodeFormats(raw?.formats ?? 0),
-    }.toList();
-
-    final name = (ipp?.rawName.isNotEmpty ?? false)
-        ? ipp!.rawName
-        : (raw?.model.isNotEmpty ?? false)
-            ? raw!.model
-            : dev.rawName;
-
-    final profile = PrinterProfile(
-      ip: dev.ip,
-      rawName: name,
-      model: ipp?.model ?? raw?.model ?? '',
-      uuid: ipp?.uuid ?? dev.uuid,
-      openPorts: dev.openPorts,
-      usableProtocols: usable,
-      preferredProtocol: (usable & PortMask.ipp631) != 0
-          ? PortMask.ipp631
-          : PortMask.raw9100,
-      formats: formats,
-      duplex: ipp?.duplex ?? DuplexCapability.unknown,
-      color: ipp?.color ?? ColorCapability.unknown,
-      status: ipp?.status ?? '',
-      acceptingJobs: ipp?.acceptingJobs ?? true,
-      scanProtocols: dev.scanProtocols,
-      state: (ipp?.state ?? 0) != 0 ? ipp!.state : (raw?.state ?? 0),
-      stateMessage: (ipp?.stateMessage.isNotEmpty ?? false)
-          ? ipp!.stateMessage
-          : (raw?.stateMessage ?? ''),
-      mediaDefault: ipp?.mediaDefault ?? '',
-      mediaSizes: ipp?.mediaSizes ?? const [],
-      mediaTypes: ipp?.mediaTypes ?? const [],
-      mediaTrays: ipp?.mediaTrays ?? const [],
-      colorModes: ipp?.colorModes ?? const [],
-      sides: ipp?.sides ?? const [],
-      resolutions: ipp?.resolutions ?? const [],
-      printQualities: ipp?.printQualities ?? const [],
-      maxCopies: ipp?.maxCopies ?? 0,
-      borderless: ipp?.borderless ?? false,
-      canPrintPdf: ipp?.canPrintPdf ?? false,
-      canPrintPclm: ipp?.canPrintPclm ?? false,
-      canPrintPwg: ipp?.canPrintPwg ?? false,
-      canPrintUrf: ipp?.canPrintUrf ?? false,
-      canPrintPcl5: ipp?.canPrintPcl5 ?? false,
-      canPrintPcl6: ipp?.canPrintPcl6 ?? false,
-      canPrintPs: ipp?.canPrintPs ?? false,
-    );
 
     setState(() => _phase = _Phase.idle);
     await _showProfileSheet(profile, caps);
@@ -449,6 +404,8 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         rawName: p.rawName,
         uuid: p.uuid,
         openPorts: p.openPorts,
+        mdnsPdl: p.mdnsPdl,
+        mdnsRp: p.ippPath == '/ipp/print' ? '' : p.ippPath,
         scanProtocols: p.scanProtocols,
       ));
     }

@@ -122,6 +122,28 @@ base class _DeviceProfile extends Struct {
   external int canPrintPcl6;
   @Uint8()
   external int canPrintPs;
+  @Array(128)
+  external Array<Uint8> ippPath;
+  @Array(256)
+  external Array<Uint8> mdnsPdl;
+  @Array(192)
+  external Array<Uint8> failReason;
+  @Uint8()
+  external int formatSource;
+  @Uint8()
+  external int colorSource;
+  @Uint8()
+  external int duplexSource;
+  @Uint8()
+  external int mediaSource;
+  @Uint8()
+  external int stateSource;
+  @Uint8()
+  external int rpSource;
+  @Uint8()
+  external int ippVersionMajor;
+  @Uint8()
+  external int ippVersionMinor;
 }
 
 typedef _ScanNative = Int32 Function(
@@ -362,14 +384,7 @@ class MikuPrintCore {
       return out;
     }
 
-    int mask = r.supportedFormats;
-    if (r.canPrintPdf != 0) mask |= 1 << 3;
-    if (r.canPrintPclm != 0) mask |= 1 << 2;
-    if (r.canPrintPwg != 0) mask |= 1 << 1;
-    if (r.canPrintUrf != 0) mask |= 1 << 0;
-    if (r.canPrintPcl6 != 0) mask |= 1 << 4;
-    if (r.canPrintPcl5 != 0) mask |= 1 << 5;
-    if (r.canPrintPs != 0) mask |= 1 << 7;
+    final mask = r.supportedFormats;
 
     final res = <int>[];
     for (var i = 0; i < r.resolutionCount && i < 10; i++) {
@@ -389,6 +404,10 @@ class MikuPrintCore {
       usableProtocols: usableProtocolsOverride ?? r.usableProtocols,
       preferredProtocol: preferredProtocolOverride ?? r.preferredProtocol,
       formats: _decodeFormats(mask),
+      formatMask: mask,
+      ippPath: _str(r.ippPath, 128),
+      failReason: _str(r.failReason, 192),
+      mdnsPdl: _str(r.mdnsPdl, 256),
       duplex: DuplexCapability.values[r.duplex.clamp(0, 2)],
       color: ColorCapability.values[r.color.clamp(0, 2)],
       status: _str(r.status, 192),
@@ -406,13 +425,13 @@ class MikuPrintCore {
       printQualities: qualities,
       maxCopies: r.maxCopies,
       borderless: r.borderless != 0,
-      canPrintPdf: r.canPrintPdf != 0,
-      canPrintPclm: r.canPrintPclm != 0,
-      canPrintPwg: r.canPrintPwg != 0,
-      canPrintUrf: r.canPrintUrf != 0,
-      canPrintPcl5: r.canPrintPcl5 != 0,
-      canPrintPcl6: r.canPrintPcl6 != 0,
-      canPrintPs: r.canPrintPs != 0,
+      canPrintPdf: (mask & (1 << 3)) != 0,
+      canPrintPclm: (mask & (1 << 2)) != 0,
+      canPrintPwg: (mask & (1 << 1)) != 0,
+      canPrintUrf: (mask & (1 << 0)) != 0,
+      canPrintPcl5: (mask & (1 << 5)) != 0,
+      canPrintPcl6: (mask & (1 << 4)) != 0,
+      canPrintPs: (mask & (1 << 7)) != 0,
     );
   }
 

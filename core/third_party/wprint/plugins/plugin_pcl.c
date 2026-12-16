@@ -82,6 +82,7 @@ typedef struct {
 
 static const char *_mime_types[] = {
         MIME_TYPE_PDF,
+        MIME_TYPE_KP_PIXMAP,
         NULL};
 
 static const char *_print_formats[] = {

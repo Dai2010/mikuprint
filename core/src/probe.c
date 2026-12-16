@@ -10,34 +10,48 @@ typedef struct {
     const char       *ip;
     int               timeout_ms;
     const char       *mdns_pdl;
+    const char       *mdns_rp;
     kp_device_profile_t tmp;      /* 631 侧结果 */
     char              raw_model[128];
     uint32_t          raw_formats;
+    uint8_t           raw_format_source;
     int               raw_ok;
     int32_t           raw_state;
     char              raw_state_msg[128];
 } probe_ctx_t;
 
+static void normalize_path(const char *rp, char *out, size_t n)
+{
+    if (!rp || !*rp) {
+        snprintf(out, n, "/ipp/print");
+        return;
+    }
+    if (rp[0] == '/')
+        snprintf(out, n, "%s", rp);
+    else
+        snprintf(out, n, "/%s", rp);
+}
+
 static void *th_631(void *arg)
 {
     probe_ctx_t *c = arg;
+    char path[160];
+    normalize_path(c->mdns_rp, path, sizeof path);
     kp_device_profile_t p;
     memset(&p, 0, sizeof p);
-    if (kp_ipp_get_attributes(c->ip, c->timeout_ms, &p) == 0) {
-        p.usable_protocols |= KP_PORT_IPP_631;
+    if (kp_ipp_get_attributes_path(c->ip, path, c->timeout_ms, &p) == 0)
         c->tmp = p;
-    }
     return NULL;
 }
 
 static void *th_9100(void *arg)
 {
     probe_ctx_t *c = arg;
-    c->raw_ok = (kp_raw9100_probe(c->ip, c->mdns_pdl, c->timeout_ms,
-                                  c->raw_model, sizeof c->raw_model,
-                                  &c->raw_formats,
-                                  &c->raw_state, c->raw_state_msg,
-                                  sizeof c->raw_state_msg) == 0);
+    c->raw_ok = (kp_raw9100_probe_ex(c->ip, c->mdns_pdl, c->timeout_ms,
+                                     c->raw_model, sizeof c->raw_model,
+                                     &c->raw_formats, &c->raw_format_source,
+                                     &c->raw_state, c->raw_state_msg,
+                                     sizeof c->raw_state_msg) == 0);
     return NULL;
 }
 
@@ -55,6 +69,7 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
     ctx.ip = dev->ip;
     ctx.timeout_ms = timeout_ms;
     ctx.mdns_pdl = dev->mdns_pdl;
+    ctx.mdns_rp = dev->mdns_rp;
 
     int want631 = (dev->open_ports & KP_PORT_IPP_631) != 0;
     int want9100 = (dev->open_ports & KP_PORT_RAW_9100) != 0;
@@ -64,91 +79,63 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
         pthread_create(&t1, NULL, th_631, &ctx);
     if (want9100)
         pthread_create(&t2, NULL, th_9100, &ctx);
-    /* 631 与 9100 同步探测，谁先回谁先用。 */
     if (want631)
         pthread_join(t1, NULL);
     if (want9100)
         pthread_join(t2, NULL);
 
     snprintf(out->ip, sizeof out->ip, "%s", dev->ip);
-    out->open_ports = dev->open_ports;
-    out->usable_protocols = ctx.tmp.usable_protocols;
-    if (ctx.raw_ok)
+    snprintf(out->mdns_pdl, sizeof out->mdns_pdl, "%s", dev->mdns_pdl);
+    normalize_path(dev->mdns_rp, out->ipp_path, sizeof out->ipp_path);
+    out->rp_source = dev->mdns_rp[0] ? KP_CAP_SRC_MDNS : KP_CAP_SRC_NONE;
+
+    if (want631 && ctx.tmp.usable_protocols)
+        kp_cap_profile_merge(out, &ctx.tmp, KP_CAP_SRC_IPP);
+
+    if (dev->mdns_pdl[0])
+        kp_cap_merge_formats(out, kp_parse_pdl_formats(dev->mdns_pdl),
+                             KP_CAP_SRC_MDNS);
+
+    if (ctx.raw_ok) {
         out->usable_protocols |= KP_PORT_RAW_9100;
-
-    /* 命名优先级: IPP 型号 > mDNS 名 > 留空(UI 显示未命名设备). */
-    if (ctx.tmp.model[0])
-        snprintf(out->model, sizeof out->model, "%s", ctx.tmp.model);
-    else if (ctx.raw_model[0])
-        snprintf(out->model, sizeof out->model, "%s", ctx.raw_model);
-
-    if (ctx.tmp.name[0])
-        snprintf(out->name, sizeof out->name, "%s", ctx.tmp.name);
-    else if (dev->name[0])
-        snprintf(out->name, sizeof out->name, "%s", dev->name);
-    else if (out->model[0])
-        snprintf(out->name, sizeof out->name, "%s", out->model);
-
-    if (ctx.tmp.uuid[0])
-        snprintf(out->uuid, sizeof out->uuid, "%s", ctx.tmp.uuid);
-    else
-        snprintf(out->uuid, sizeof out->uuid, "%s", dev->uuid);
-
-    /* 9100 侧没有实测证据时只是兜底猜测，别污染 IPP 给出的准确格式。 */
-    int raw_evidence = (ctx.raw_model[0] != '\0') || (dev->mdns_pdl[0] != '\0');
-    if (ctx.tmp.supported_formats && !raw_evidence)
-        out->supported_formats = ctx.tmp.supported_formats;
-    else
-        out->supported_formats = ctx.tmp.supported_formats | ctx.raw_formats;
-    out->duplex = ctx.tmp.duplex;
-    out->color = ctx.tmp.color;
-    snprintf(out->status, sizeof out->status, "%s", ctx.tmp.status);
-    out->accepting_jobs = ctx.tmp.accepting_jobs;
-    out->color_declared = ctx.tmp.color_declared;
-    out->state = ctx.tmp.state;
-    snprintf(out->state_message, sizeof out->state_message, "%s",
-             ctx.tmp.state_message);
-    /* Extended capability model from wprint / libcups parse. */
-    snprintf(out->media_default, sizeof out->media_default, "%s",
-             ctx.tmp.media_default);
-    memcpy(out->media_sizes, ctx.tmp.media_sizes, sizeof out->media_sizes);
-    memcpy(out->media_types, ctx.tmp.media_types, sizeof out->media_types);
-    memcpy(out->media_trays, ctx.tmp.media_trays, sizeof out->media_trays);
-    memcpy(out->color_modes, ctx.tmp.color_modes, sizeof out->color_modes);
-    memcpy(out->sides, ctx.tmp.sides, sizeof out->sides);
-    memcpy(out->resolutions, ctx.tmp.resolutions, sizeof out->resolutions);
-    memcpy(out->print_qualities, ctx.tmp.print_qualities,
-           sizeof out->print_qualities);
-    out->max_copies = ctx.tmp.max_copies;
-    out->media_size_count = ctx.tmp.media_size_count;
-    out->media_type_count = ctx.tmp.media_type_count;
-    out->media_tray_count = ctx.tmp.media_tray_count;
-    out->color_mode_count = ctx.tmp.color_mode_count;
-    out->sides_count = ctx.tmp.sides_count;
-    out->resolution_count = ctx.tmp.resolution_count;
-    out->print_quality_count = ctx.tmp.print_quality_count;
-    out->borderless = ctx.tmp.borderless;
-    out->can_print_pdf = (out->supported_formats & KP_FMT_PDF) != 0;
-    out->can_print_pclm = (out->supported_formats & KP_FMT_PCLM) != 0;
-    out->can_print_pwg = (out->supported_formats & KP_FMT_PWG) != 0;
-    out->can_print_urf = (out->supported_formats & KP_FMT_URF) != 0;
-    out->can_print_pcl5 = (out->supported_formats & KP_FMT_PCL5) != 0;
-    out->can_print_pcl6 = (out->supported_formats & KP_FMT_PCL6) != 0;
-    out->can_print_ps = (out->supported_formats & KP_FMT_PS) != 0;
-    /* 阶段 1 已经读过扫描仪状态端点，这里直接用；0 表示没有扫描单元。 */
-    out->scan_protocols = dev->scan_protocols;
-    /* IPP 没给状态时，用 9100 的 PJL STATUS 补上。 */
-    if (!out->state && ctx.raw_state) {
-        out->state = ctx.raw_state;
-        snprintf(out->state_message, sizeof out->state_message, "%s", ctx.raw_state_msg);
+        if (ctx.raw_formats)
+            kp_cap_merge_formats(out, ctx.raw_formats,
+                                 ctx.raw_format_source ? ctx.raw_format_source
+                                                       : KP_CAP_SRC_1284);
+        if (!out->model[0] && ctx.raw_model[0])
+            snprintf(out->model, sizeof out->model, "%s", ctx.raw_model);
+        if (!out->state && ctx.raw_state) {
+            out->state = ctx.raw_state;
+            snprintf(out->state_message, sizeof out->state_message, "%s",
+                     ctx.raw_state_msg);
+            out->state_source = KP_CAP_SRC_PJL;
+        }
     }
 
-    /* 631 可用就用 631（有状态回执），否则落 9100。 */
+    if (!out->name[0]) {
+        if (dev->name[0])
+            snprintf(out->name, sizeof out->name, "%s", dev->name);
+        else if (out->model[0])
+            snprintf(out->name, sizeof out->name, "%s", out->model);
+    }
+    if (!out->uuid[0])
+        snprintf(out->uuid, sizeof out->uuid, "%s", dev->uuid);
+
+    out->open_ports = dev->open_ports;
+    out->scan_protocols = dev->scan_protocols;
+    kp_cap_derive_flags(out);
+
     if (out->usable_protocols & KP_PORT_IPP_631)
         out->preferred_protocol = KP_PORT_IPP_631;
     else if (out->usable_protocols & KP_PORT_RAW_9100)
         out->preferred_protocol = KP_PORT_RAW_9100;
 
+    if (!out->usable_protocols)
+        snprintf(out->fail_reason, sizeof out->fail_reason, "设备没有可用的打印通道");
+    else if (!out->supported_formats)
+        snprintf(out->fail_reason, sizeof out->fail_reason, "设备未声明可用格式");
+
+    kp_cap_cache_store(out);
     return out->usable_protocols ? 0 : -2;
 }
 

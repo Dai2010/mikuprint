@@ -2,16 +2,17 @@
 #include "kp_internal.h"
 #include "urf.h"
 #include "wprint_bridge.h"
+#include "wprint_engine.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-/* 打印通道：把 1bpp 位图封装成设备自述支持的光栅格式再送出去。
- * 选格式只看 formats（来自 IPP document-format-supported / 1284 CMD: / pdl=），
- * 不看型号。 */
+/* 打印通道：IPP 631 交给内嵌 wprint/ipphelper 引擎；非 IPP（9100）
+ * 走纯函数规划层与 wprint 编码器 / URF 编码器。 */
 
 #define PWG_HS 1796
 
@@ -46,16 +47,12 @@ static void gray_to_1bpp(const uint8_t *gray, int w, int h, uint8_t *bits)
         for (int x = 0; x < w; x++) {
             int g = row[x];
             int t = (bay[y & 7][x & 7] * 255) / 64;
-            /* 用 <= 而不是 <：bay[0][0]=0 时阈值为 0，纯黑会被判成白点，
-             * 黑色块里就会出现均匀白麻点。 */
             if (g <= t)
                 out[x >> 3] |= (uint8_t)(0x80 >> (x & 7));
         }
     }
 }
 
-/* 一行的 modified PackBits（CUPS 写法）：0x00–0x7F 重复下一字节 N+1 次，
- * 0x81–0xFF 原样 N 字节。返回写入长度；out 至少 bpl*2+2 字节。 */
 static size_t pwg_packbits(const uint8_t *line, int bpl, uint8_t *out)
 {
     size_t o = 0;
@@ -76,7 +73,6 @@ static size_t pwg_packbits(const uint8_t *line, int bpl, uint8_t *out)
         int lit = 1;
         i++;
         while (i < bpl && lit < 128) {
-            /* 遇到两个相同字节就收尾，交给重复段去写 */
             if (i + 1 < bpl && line[i] == line[i + 1])
                 break;
             lit++;
@@ -89,11 +85,6 @@ static size_t pwg_packbits(const uint8_t *line, int bpl, uint8_t *out)
     return o;
 }
 
-/* PWG Raster 按 CUPS 的实际输出写：文件头 4 字节同步字，每页再来 1796 字节
- * 的 cups_page_header2_t（网络序，首字段 MediaClass = "PwgRaster"），
- * 之后每行是「重复行数 − 1」再跟 PackBits 数据。
- * 字段位置由 cups_page_header2_t 的布局决定：宽度 372、高度 376、
- * 每色位数 384、每像位数 388、每行字节 392、色彩序 396、色彩空间 400。 */
 static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *out)
 {
     int bpl = (w + 7) / 8;
@@ -104,26 +95,24 @@ static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
     if (!hdr)
         return 0;
 
-    memcpy(hdr, "PwgRaster", 9);          /* MediaClass */
-    uint32_t pw = (uint32_t)((long)w * 72 / dpi);  /* PageSize 点数 */
+    memcpy(hdr, "PwgRaster", 9);
+    uint32_t pw = (uint32_t)((long)w * 72 / dpi);
     uint32_t ph_pt = (uint32_t)((long)h * 72 / dpi);
-    put_be32(hdr + 276, (uint32_t)dpi);   /* HWResolution[0] */
-    put_be32(hdr + 280, (uint32_t)dpi);   /* HWResolution[1] */
-    put_be32(hdr + 292, (uint32_t)w);     /* ImagingBoundingBox right (点) */
-    put_be32(hdr + 296, (uint32_t)h);     /* ImagingBoundingBox top */
-    put_be32(hdr + 340, 1);               /* NumCopies */
-    put_be32(hdr + 352, pw);              /* PageSize[0] */
-    put_be32(hdr + 356, ph_pt);           /* PageSize[1] */
-    put_be32(hdr + 372, (uint32_t)w);     /* cupsWidth */
-    put_be32(hdr + 376, (uint32_t)h);     /* cupsHeight */
-    put_be32(hdr + 384, 1);               /* cupsBitsPerColor */
-    put_be32(hdr + 388, 1);               /* cupsBitsPerPixel */
-    put_be32(hdr + 392, (uint32_t)bpl);   /* cupsBytesPerLine */
-    put_be32(hdr + 396, 0);               /* cupsColorOrder: chunky */
-    put_be32(hdr + 400, 3);               /* cupsColorSpace: K */
-    put_be32(hdr + 420, 1);               /* cupsNumColors */
-    /* cupsInteger[3..6] 是成像框像素。[5][6] 从 PageSize 点数反算，
-     * 跟 CUPS 一样会有 1–4 像素的取整差，别直接塞 w/h。 */
+    put_be32(hdr + 276, (uint32_t)dpi);
+    put_be32(hdr + 280, (uint32_t)dpi);
+    put_be32(hdr + 292, (uint32_t)w);
+    put_be32(hdr + 296, (uint32_t)h);
+    put_be32(hdr + 340, 1);
+    put_be32(hdr + 352, pw);
+    put_be32(hdr + 356, ph_pt);
+    put_be32(hdr + 372, (uint32_t)w);
+    put_be32(hdr + 376, (uint32_t)h);
+    put_be32(hdr + 384, 1);
+    put_be32(hdr + 388, 1);
+    put_be32(hdr + 392, (uint32_t)bpl);
+    put_be32(hdr + 396, 0);
+    put_be32(hdr + 400, 3);
+    put_be32(hdr + 420, 1);
     put_be32(hdr + 464, 0);
     put_be32(hdr + 468, 0);
     put_be32(hdr + 472, pw * (uint32_t)dpi / 72);
@@ -133,7 +122,6 @@ static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
     kp_buf_add(out, hdr, PWG_HS);
     free(hdr);
 
-    /* K 通道 1 = 墨，内部 1 也是墨，不取反。 */
     uint8_t *row = malloc((size_t)bpl);
     uint8_t *prev = malloc((size_t)bpl);
     uint8_t *packed = malloc((size_t)bpl * 2 + 8);
@@ -181,13 +169,13 @@ static void pcl5_page(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *out)
     int bpl = (w + 7) / 8;
     char cmd[64];
 
-    kp_buf_adds(out, "\x1b" "E");           /* reset */
-    kp_buf_adds(out, "\x1b&l0O");           /* portrait */
-    kp_buf_adds(out, "\x1b&l26A");          /* A4 */
-    kp_buf_adds(out, "\x1b&l0E");           /* top margin 0 */
+    kp_buf_adds(out, "\x1b" "E");
+    kp_buf_adds(out, "\x1b&l0O");
+    kp_buf_adds(out, "\x1b&l26A");
+    kp_buf_adds(out, "\x1b&l0E");
     snprintf(cmd, sizeof cmd, "\x1b*t%dR", dpi);
     kp_buf_adds(out, cmd);
-    kp_buf_adds(out, "\x1b*r1A");           /* 1bpp raster */
+    kp_buf_adds(out, "\x1b*r1A");
 
     for (int y = 0; y < h; y++) {
         snprintf(cmd, sizeof cmd, "\x1b*b%dW", bpl);
@@ -226,7 +214,7 @@ static int raw_send(const char *ip, const char *lang,
     if (kp_tcp_send_all(fd, hdr, (size_t)hn) != 0 ||
         kp_tcp_send_all(fd, data, n) != 0 ||
         kp_tcp_send_all(fd, "\x1b%-12345X", 9) != 0)
-        rc = -2;   /* 写了一半：设备那边可能已经收到作业 */
+        rc = -2;
 
     if (kp_log_active()) {
         kp_log_line("9100 %s %zu bytes -> %s", lang, n, rc == 0 ? "sent" : "failed");
@@ -238,8 +226,6 @@ static int raw_send(const char *ip, const char *lang,
     return rc;
 }
 
-/* URF 编码在 core/src/urf.c，打印路径与 wprint 插件共用同一份实现。 */
-
 static void put_be32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v >> 24);
@@ -248,16 +234,12 @@ static void put_be32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)v;
 }
 
-/* 调试：把文件原样从 9100 送出去（PJL 指定语言）。 */
 int kp_raw9100_send_file(const char *ip, const char *lang,
                          const uint8_t *data, size_t len)
 {
     return raw_send(ip, lang, data, len, 8000);
 }
 
-/* 调试：把一页 RGBA 编码成 URF 写到文件，便于离线核对字节流。
- * color=1 走 24 位 sRGB，和打印通道用的是同一条路。 */
-/* 调试：PWG 页落盘，核对 1796 字节头与 K 反相。 */
 int kp_pwg_dump(const char *path, const uint8_t *rgba, int width, int height, int dpi)
 {
     if (!path || !rgba || width <= 0 || height <= 0)
@@ -319,140 +301,164 @@ int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height,
     return wrote == expect ? 0 : -1;
 }
 
-/* ---------- 候选链 ---------- */
+/* ---------- 兼容封装与规划接线 ---------- */
 
-enum { TP_IPP = 0, TP_RAW = 1 };
-
-typedef struct {
-    uint32_t fmt;
-    uint8_t  transport;
-} cand_t;
-
-static const char *fmt_mime(uint32_t f)
+static const char *raw_pjl_lang(uint32_t fmt)
 {
-    switch (f) {
-    case KP_FMT_PDF:  return "application/pdf";
-    case KP_FMT_URF:  return "image/urf";
-    case KP_FMT_PWG:  return "image/pwg-raster";
-    case KP_FMT_PCLM: return "application/PCLm";
-    default:          return "application/octet-stream";
+    switch (fmt) {
+    case KP_FMT_PCL5: return "PCL";
+    case KP_FMT_PCL6: return "PCLXL";
+    case KP_FMT_PS:   return "POSTSCRIPT";
+    case KP_FMT_PWG:  return "PWG";
+    case KP_FMT_URF:  return "URF";
+    default:          return NULL;
     }
 }
 
-static int build_candidates(uint8_t protocol, uint32_t formats,
-                            const printer_capabilities_t *caps, cand_t *c)
-{
-    uint32_t eff = formats;
-    if (caps) {
-        if (caps->canPrintPDF) eff |= KP_FMT_PDF;
-        if (caps->canPrintURF) eff |= KP_FMT_URF;
-        if (caps->canPrintPWG) eff |= KP_FMT_PWG;
-        if (caps->canPrintPCLm) eff |= KP_FMT_PCLM;
-        if (caps->canPrintPCL5) eff |= KP_FMT_PCL5;
-        if (caps->canPrintPCL6) eff |= KP_FMT_PCL6;
-        if (caps->canPrintPostScript) eff |= KP_FMT_PS;
-    }
-
-    int n = 0;
-    if (protocol & KP_PORT_IPP_631) {
-        if (eff & KP_FMT_PDF)  c[n++] = (cand_t){KP_FMT_PDF, TP_IPP};
-        if (eff & KP_FMT_URF)  c[n++] = (cand_t){KP_FMT_URF, TP_IPP};
-        if (eff & KP_FMT_PWG)  c[n++] = (cand_t){KP_FMT_PWG, TP_IPP};
-        if (eff & KP_FMT_PCLM) c[n++] = (cand_t){KP_FMT_PCLM, TP_IPP};
-    }
-    if (protocol & KP_PORT_RAW_9100) {
-        if (eff & KP_FMT_PCL5) c[n++] = (cand_t){KP_FMT_PCL5, TP_RAW};
-        if (eff & KP_FMT_PCL6) c[n++] = (cand_t){KP_FMT_PCL6, TP_RAW};
-        if (eff & KP_FMT_PS)   c[n++] = (cand_t){KP_FMT_PS, TP_RAW};
-        /* 同一份光栅换个通道再试一次：631 常因格式名或头字段被判 0x0411，
-         * 而 9100 加 PJL 进同一个解码器反而过。 */
-        if (eff & KP_FMT_URF)  c[n++] = (cand_t){KP_FMT_URF, TP_RAW};
-        if (eff & KP_FMT_PWG)  c[n++] = (cand_t){KP_FMT_PWG, TP_RAW};
-    }
-    return n;
-}
-
-/* 按 IP 记住上一次成功的格式，下次优先。 */
 static struct {
     char     ip[46];
+    char     uuid[64];
     uint32_t fmt;
 } g_learned[8];
 
-static uint32_t learned_get(const char *ip)
+static uint32_t learned_get(const char *ip, const char *uuid)
 {
-    for (size_t i = 0; i < sizeof g_learned / sizeof g_learned[0]; i++)
-        if (g_learned[i].ip[0] && !strcmp(g_learned[i].ip, ip))
+    for (size_t i = 0; i < sizeof g_learned / sizeof g_learned[0]; i++) {
+        if (g_learned[i].fmt == 0)
+            continue;
+        if ((g_learned[i].ip[0] && !strcmp(g_learned[i].ip, ip)) ||
+            (uuid && uuid[0] && g_learned[i].uuid[0] &&
+             !strcasecmp(g_learned[i].uuid, uuid)))
             return g_learned[i].fmt;
+    }
     return 0;
 }
 
-static void learned_set(const char *ip, uint32_t fmt)
+static void learned_set(const char *ip, const char *uuid, uint32_t fmt)
 {
     size_t slot = 0;
     for (size_t i = 0; i < sizeof g_learned / sizeof g_learned[0]; i++) {
-        if (!g_learned[i].ip[0] || !strcmp(g_learned[i].ip, ip)) {
+        if (!g_learned[i].fmt || !strcmp(g_learned[i].ip, ip)) {
             slot = i;
             break;
         }
     }
     snprintf(g_learned[slot].ip, sizeof g_learned[slot].ip, "%s", ip);
+    snprintf(g_learned[slot].uuid, sizeof g_learned[slot].uuid, "%s",
+             uuid ? uuid : "");
     g_learned[slot].fmt = fmt;
 }
 
-static int send_candidate(const char *ip, const cand_t *c,
-                          const uint8_t *rgba,
-                          const uint8_t *bits, const uint8_t *gray, int color,
-                          int w, int h, int dpi, int copies, int duplex,
-                          int *ipp_status, char *err, size_t errsz)
+static int write_file_temp(const uint8_t *data, size_t len, char *path, size_t n)
 {
-    kp_buf_t doc = {0};
-    int rc = -1;
-    int built = 0;
-
-    /* 先按格式编码，再看从哪个口送出去 —— 同一份 PWG 既能进 631 也能进 9100。 */
-    if (c->fmt == KP_FMT_PWG) {
-#ifdef KP_LEGACY_PRINT_PATH
-        built = pwg_encode(bits, w, h, dpi, &doc) > 0;
-#else
-        built = kp_wprint_encode_rgba(KP_FMT_PWG, rgba, w, h, dpi, copies,
-                                      duplex, color, &doc) == 0 && doc.len > 0;
-#endif
-    } else if (c->fmt == KP_FMT_PCLM) {
-        built = kp_wprint_encode_rgba(KP_FMT_PCLM, rgba, w, h, dpi, copies,
-                                      duplex, color, &doc) == 0 && doc.len > 0;
-    } else if (c->fmt == KP_FMT_URF) {
-        built = kp_urf_encode_rgba(rgba, w, h, dpi, color, &doc) == 0 && doc.len > 0;
-    } else if (c->fmt == KP_FMT_PCL5 || c->fmt == KP_FMT_PCL6) {
-        built = pcl5_encode(bits, w, h, dpi, copies, duplex, &doc) > 0;
+    const char *td = getenv("TMPDIR");
+    if (!td || !*td)
+        td = "/tmp";
+    snprintf(path, n, "%s/kpf-XXXXXX", td);
+    int fd = mkstemp(path);
+    if (fd < 0)
+        return -1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, data + off, len - off);
+        if (w <= 0) {
+            close(fd);
+            unlink(path);
+            path[0] = '\0';
+            return -1;
+        }
+        off += (size_t)w;
     }
+    close(fd);
+    return 0;
+}
 
-    if (!built) {
-        if (err && errsz)
-            snprintf(err, errsz, "%s 编码尚未实现", kp_format_name(c->fmt));
-        kp_buf_free(&doc);
+static int write_ppm_temp(const uint8_t *rgba, int w, int h, int dpi,
+                          char *path, size_t n)
+{
+    const char *td = getenv("TMPDIR");
+    if (!td || !*td)
+        td = "/tmp";
+    snprintf(path, n, "%s/kpp-XXXXXX", td);
+    int fd = mkstemp(path);
+    if (fd < 0)
+        return -1;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        unlink(path);
+        path[0] = '\0';
         return -1;
     }
-
-    if (c->transport == TP_IPP) {
-        rc = kp_ipp_send_document(ip, "/ipp/print", fmt_mime(c->fmt),
-                                  (const uint8_t *)doc.p, doc.len,
-                                  copies, duplex, ipp_status, err, errsz);
-    } else {
-        const char *lang = (c->fmt == KP_FMT_PWG)   ? "PWG"
-                           : (c->fmt == KP_FMT_URF) ? "URF"
-                                                    : "PCL";
-        rc = raw_send(ip, lang, (const uint8_t *)doc.p, doc.len, 8000);
-        if (rc != 0) {
-            /* 9100 没有回执通道：写失败就是「不知道设备收下了没有」。 */
-            if (ipp_status)
-                *ipp_status = (rc == -2) ? -2 : -1;
-            if (err && errsz)
-                snprintf(err, errsz, rc == -2 ? "9100 已发出，没有回执" : "9100 连不上");
+    int ok = fprintf(f, "P6\n%d\n%d %d\n255\n", dpi, w, h) > 0;
+    if (ok) {
+        size_t row = (size_t)w * 3;
+        uint8_t *buf = malloc(row);
+        if (!buf) {
+            ok = 0;
+        } else {
+            for (int y = 0; y < h && ok; y++) {
+                const uint8_t *src = rgba + (size_t)y * w * 4;
+                for (int x = 0; x < w; x++) {
+                    buf[x * 3 + 0] = src[x * 4 + 0];
+                    buf[x * 3 + 1] = src[x * 4 + 1];
+                    buf[x * 3 + 2] = src[x * 4 + 2];
+                }
+                if (fwrite(buf, 1, row, f) != row)
+                    ok = 0;
+            }
+            free(buf);
         }
     }
+    fclose(f);
+    if (!ok) {
+        unlink(path);
+        path[0] = '\0';
+        return -1;
+    }
+    return 0;
+}
 
-    kp_buf_free(&doc);
+static void resolve_caps(const char *ip, uint32_t formats,
+                         kp_device_profile_t *prof, printer_capabilities_t *caps)
+{
+    int have = kp_cap_cache_get(ip, prof);
+    if (!have) {
+        memset(prof, 0, sizeof *prof);
+        snprintf(prof->ip, sizeof prof->ip, "%s", ip);
+    }
+    if (formats)
+        prof->supported_formats = formats;
+    kp_cap_derive_flags(prof);
+
+    if (!kp_wprint_caps_load(ip, caps))
+        kp_wprint_caps_from_profile(prof, caps);
+    if (prof->ipp_path[0])
+        snprintf(caps->httpResource, sizeof caps->httpResource, "%s", prof->ipp_path);
+    if (!caps->httpResource[0])
+        snprintf(caps->httpResource, sizeof caps->httpResource, "/ipp/print");
+}
+
+static int ipp_print_once(const char *ip, const printer_capabilities_t *caps,
+                          const char *mime, const char *path, int pdf_dir_mode,
+                          int w, int h, int dpi, int duplex, int color,
+                          int *ipp_st, int *http_st, char *err, size_t errsz)
+{
+    int rc = kp_wprint_print_file(ip, caps, mime, path, pdf_dir_mode,
+                                  w, h, dpi, duplex, color, ipp_st, http_st,
+                                  err, errsz);
+    if (rc != 0 && ipp_st && *ipp_st == 0x0507) {
+        sleep(2);
+        rc = kp_wprint_print_file(ip, caps, mime, path, pdf_dir_mode,
+                                  w, h, dpi, duplex, color, ipp_st, http_st,
+                                  err, errsz);
+    }
     return rc;
+}
+
+static int ipp_can_raster(const printer_capabilities_t *caps)
+{
+    return caps->canPrintPCLm || caps->canPrintPWG || caps->canPrintURF;
 }
 
 int kp_print_document(const char *ip, const char *mime,
@@ -468,27 +474,36 @@ int kp_print_document(const char *ip, const char *mime,
     }
     if (copies <= 0)
         copies = 1;
-
-    int st = -1;
     const char *fmt = mime && *mime ? mime : "application/pdf";
-    int rc = kp_ipp_send_document(ip, "/ipp/print", fmt,
-                                  data, len, copies, duplex, &st, err, errsz);
-    /* 0x0507 busy：作业没被收下，等两秒原地重发一次，和光栅路径一致。 */
-    if (rc != 0 && st == 0x0507) {
-        sleep(2);
-        st = -1;
-        rc = kp_ipp_send_document(ip, "/ipp/print", fmt,
-                                  data, len, copies, duplex, &st, err, errsz);
-    }
-    if (rc == 0)
-        return 0;
 
-    /* 0x040A unsupported / 0x0411 document-format-error：设备不收这种格式。 */
-    if (err && errsz && (st == 0x040A || st == 0x0411))
-        snprintf(err, errsz, "设备不接受 %s", fmt);
-    else if (err && errsz && st == 0x0507)
-        snprintf(err, errsz, "设备忙");
-    return -1;
+    char tmp[256] = "";
+    if (write_file_temp(data, len, tmp, sizeof tmp) != 0) {
+        if (err && errsz)
+            snprintf(err, errsz, "临时文件创建失败");
+        return -1;
+    }
+
+    kp_device_profile_t prof;
+    printer_capabilities_t caps;
+    resolve_caps(ip, 0, &prof, &caps);
+    if (!caps.canPrintPDF && !caps.canPrintPCLm && !caps.canPrintPWG &&
+        !caps.canPrintURF && !caps.canPrintPCL5 && !caps.canPrintPCL6 &&
+        !caps.canPrintPostScript) {
+        if (!strcasecmp(fmt, "application/pdf"))
+            caps.canPrintPDF = 1;
+    }
+
+    int is_pdf = !strcasecmp(fmt, "application/pdf");
+    int rc = -1;
+    for (int c = 0; c < copies; c++) {
+        int st = -1, http_st = -1;
+        rc = ipp_print_once(ip, &caps, fmt, tmp, is_pdf, 0, 0, 0, duplex, 1,
+                            &st, &http_st, err, errsz);
+        if (rc != 0)
+            break;
+    }
+    unlink(tmp);
+    return rc == 0 ? 0 : -1;
 }
 
 int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
@@ -504,6 +519,58 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
     if (dpi <= 0) dpi = 600;
     if (copies <= 0) copies = 1;
 
+    kp_device_profile_t prof;
+    printer_capabilities_t caps;
+    resolve_caps(ip, formats, &prof, &caps);
+
+    char last[192] = "设备未声明可用格式";
+    if (err && errsz)
+        snprintf(err, errsz, "%s", last);
+
+    /* IPP 631：wprint/ipphelper 任务流程。 */
+    if ((protocol & KP_PORT_IPP_631) && ipp_can_raster(&caps)) {
+        char ppm[256] = "";
+        if (write_ppm_temp(rgba, width, height, dpi, ppm, sizeof ppm) != 0) {
+            if (err && errsz)
+                snprintf(err, errsz, "临时文件创建失败");
+            return -1;
+        }
+        int st = -1, http_st = -1;
+        char e[192] = "";
+        int rc = -1;
+        for (int c = 0; c < copies; c++) {
+            rc = ipp_print_once(ip, &caps, "image/x-mikuprint-pixmap", ppm, 0,
+                                width, height, dpi, duplex, color,
+                                &st, &http_st, e, sizeof e);
+            if (rc != 0)
+                break;
+        }
+        unlink(ppm);
+        if (rc == 0)
+            return 0;
+
+        /* 只在明确没送到 / 设备明确拒绝时允许降级到 9100；
+         * 已发出没回执(-2)、超时(-3)、设备忙(0x0507) 一律不换通道。 */
+        int explicit_reject = (http_st >= 400) || st == 0x040A || st == 0x0411 ||
+                              st == 0x0405;
+        int connect_fail = (st < 0 && http_st < 0);
+        int can_fallback = (rc == -1) && (explicit_reject || connect_fail) &&
+                           (protocol & KP_PORT_RAW_9100);
+        if (!can_fallback) {
+            if (err && errsz)
+                snprintf(err, errsz, "%s", e[0] ? e : "发送失败");
+            snprintf(last, sizeof last, "%s", e[0] ? e : "发送失败");
+            return -1;
+        }
+        snprintf(last, sizeof last, "%s", e[0] ? e : "631 失败");
+    }
+
+    if (!(protocol & KP_PORT_RAW_9100)) {
+        if (err && errsz)
+            snprintf(err, errsz, "%s", last);
+        return -1;
+    }
+
     int bpl = (width + 7) / 8;
     uint8_t *bits = calloc(1, (size_t)bpl * height);
     uint8_t *gray = malloc((size_t)width * height);
@@ -516,69 +583,66 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
     rgba_to_gray(rgba, width, height, gray);
     gray_to_1bpp(gray, width, height, bits);
 
-    printer_capabilities_t caps;
-    if (!kp_wprint_caps_load(ip, &caps))
-        kp_wprint_caps_from_formats(protocol, formats, &caps);
-
-    cand_t cands[10];
-    int n = build_candidates(protocol, formats, &caps, cands);
-
-    uint32_t learned = learned_get(ip);
-    if (learned && n > 0) {
-        for (int i = 0; i < n; i++) {
-            if (cands[i].fmt == learned) {
-                cand_t t = cands[0];
-                cands[0] = cands[i];
-                cands[i] = t;
-                break;
-            }
-        }
+    kp_print_plan_t plan;
+    kp_plan_print(&prof, protocol, formats, learned_get(ip, prof.uuid), &plan);
+    if (plan.count == 0) {
+        if (err && errsz)
+            snprintf(err, errsz, "%s", plan.error);
+        free(bits);
+        free(gray);
+        return -1;
     }
 
-    char last[192] = "设备未声明可用格式";
     int rc = -1;
+    for (int i = 0; i < plan.count; i++) {
+        kp_print_candidate_t *c = &plan.items[i];
+        if (c->transport != KP_TRANSPORT_RAW)
+            continue;
 
-    for (int i = 0; i < n; i++) {
-        int st = -1;
-        char e[192] = "";
-        int r = send_candidate(ip, &cands[i], rgba, bits, gray, color,
-                               width, height, dpi, copies, duplex, &st, e, sizeof e);
+        const char *lang = raw_pjl_lang(c->format);
+        if (!lang) {
+            snprintf(last, sizeof last, "%s 编码尚未实现",
+                     kp_format_name(c->format));
+            continue;
+        }
+
+        kp_buf_t doc = {0};
+        int built = 0;
+        if (c->format == KP_FMT_PWG) {
+            built = kp_wprint_encode_rgba(KP_FMT_PWG, rgba, width, height,
+                                          dpi, copies, duplex, color, &doc) == 0 &&
+                    doc.len > 0;
+        } else if (c->format == KP_FMT_URF) {
+            built = kp_urf_encode_rgba(rgba, width, height, dpi, color, &doc) == 0 &&
+                    doc.len > 0;
+        } else if (c->format == KP_FMT_PCL5) {
+            built = pcl5_encode(bits, width, height, dpi, copies, duplex, &doc) > 0;
+        }
+        if (!built) {
+            snprintf(last, sizeof last, "%s 编码尚未实现",
+                     kp_format_name(c->format));
+            kp_buf_free(&doc);
+            continue;
+        }
+
+        int r = raw_send(ip, lang, (const uint8_t *)doc.p, doc.len, 8000);
+        kp_buf_free(&doc);
         if (r == 0) {
-            learned_set(ip, cands[i].fmt);
+            learned_set(ip, prof.uuid, c->format);
             rc = 0;
             break;
         }
-
-        /* 0x0507 busy：等两秒原地重试一次，不算格式错。 */
-        if (st == 0x0507) {
-            sleep(2);
-            st = -1;
-            e[0] = '\0';
-            r = send_candidate(ip, &cands[i], rgba, bits, gray, color,
-                               width, height, dpi, copies, duplex, &st, e, sizeof e);
-            if (r == 0) {
-                learned_set(ip, cands[i].fmt);
-                rc = 0;
-                break;
-            }
-        }
-        /* -2：请求已经送进设备但没等到回执。作业可能已经进队，
-         * 这时候换格式或换通道都会再印一份，只能停下让用户确认。 */
-        if (st == -2) {
-            snprintf(last, sizeof last, "%s：%s", kp_format_name(cands[i].fmt),
-                     e[0] ? e : "已发出，没有回执");
+        if (r == -2) {
+            snprintf(last, sizeof last, "%s：9100 已发出，没有回执",
+                     kp_format_name(c->format));
             break;
         }
-
-        if (e[0])
-            snprintf(last, sizeof last, "%s：%s", kp_format_name(cands[i].fmt), e);
-        else
-            snprintf(last, sizeof last, "%s 失败", kp_format_name(cands[i].fmt));
+        snprintf(last, sizeof last, "%s：9100 连不上",
+                 kp_format_name(c->format));
     }
 
     if (rc != 0 && err && errsz)
         snprintf(err, errsz, "%s", last);
-
     free(bits);
     free(gray);
     return rc;

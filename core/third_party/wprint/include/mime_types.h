@@ -25,6 +25,7 @@
 #define MIME_TYPE_PCLM    "application/PCLm"
 #define MIME_TYPE_PWG     "image/pwg-raster"
 #define MIME_TYPE_URF     "image/urf"
+#define MIME_TYPE_KP_PIXMAP "image/x-mikuprint-pixmap"
 typedef enum {
     INPUT_MIME_TYPE_PDF,
     INPUT_MIME_TYPE_PCLM,

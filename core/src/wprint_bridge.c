@@ -9,6 +9,7 @@
 
 #include "ifc_print_job.h"
 #include "ifc_wprint.h"
+#include "ipphelper.h"
 #include "lib_pcl.h"
 #include "lib_wprint.h"
 #include "media.h"
@@ -76,6 +77,66 @@ void kp_wprint_caps_from_formats(uint8_t protocol, uint32_t formats,
     caps->canPrintPCL6 = (formats & KP_FMT_PCL6) != 0;
     caps->canPrintPostScript = (formats & KP_FMT_PS) != 0;
     caps->stripHeight = 64;
+    caps->ippVersionMajor = 1;
+    caps->ippVersionMinor = 1;
+    snprintf(caps->httpResource, sizeof caps->httpResource, "/ipp/print");
+}
+
+void kp_wprint_caps_from_profile(const kp_device_profile_t *p,
+                                 printer_capabilities_t *caps)
+{
+    memset(caps, 0, sizeof *caps);
+    if (!p)
+        return;
+    uint32_t formats = p->supported_formats;
+    caps->canPrintPDF = (formats & KP_FMT_PDF) != 0;
+    caps->canPrintPCLm = (formats & KP_FMT_PCLM) != 0;
+    caps->canPrintPWG = (formats & KP_FMT_PWG) != 0;
+    caps->canPrintURF = (formats & KP_FMT_URF) != 0;
+    caps->canPrintPCL5 = (formats & KP_FMT_PCL5) != 0;
+    caps->canPrintPCL6 = (formats & KP_FMT_PCL6) != 0;
+    caps->canPrintPostScript = (formats & KP_FMT_PS) != 0;
+    caps->color = (p->color == KP_COLOR_COLOR || p->color_declared) ? 1 : 0;
+    caps->duplex = p->duplex == KP_DUPLEX_SUPPORTED ? 1 : 0;
+    caps->borderless = p->borderless;
+    caps->copiesSupported = p->max_copies > 0 ? p->max_copies : 1;
+    caps->canCopy = p->max_copies > 1 ? 1 : 0;
+    caps->stripHeight = 64;
+    caps->ippVersionMajor = p->ipp_version_major ? p->ipp_version_major : 1;
+    caps->ippVersionMinor = p->ipp_version_minor ? p->ipp_version_minor : 1;
+    snprintf(caps->make, sizeof caps->make, "%s", p->model);
+    snprintf(caps->name, sizeof caps->name, "%s", p->name);
+    snprintf(caps->uuid, sizeof caps->uuid, "%s", p->uuid);
+    snprintf(caps->mediaDefault, sizeof caps->mediaDefault, "%s", p->media_default);
+    snprintf(caps->httpResource, sizeof caps->httpResource, "%s",
+             p->ipp_path[0] ? p->ipp_path : "/ipp/print");
+
+    for (int i = 0; i < p->media_size_count && caps->numSupportedMediaSizes < MAX_SIZES_SUPPORTED; i++) {
+        media_size_t ms;
+        if (ipp_find_media_size(p->media_sizes[i], &ms) >= 0)
+            caps->supportedMediaSizes[caps->numSupportedMediaSizes++] = ms;
+    }
+    for (int i = 0; i < p->resolution_count && caps->numSupportedResolutions < MAX_RESOLUTIONS_SUPPORTED; i++) {
+        if (p->resolutions[i] > 0)
+            caps->supportedResolutions[caps->numSupportedResolutions++] = p->resolutions[i];
+    }
+    for (int i = 0; i < p->color_mode_count && caps->numColorModesSupported < 8; i++) {
+        snprintf(caps->colorModesSupported[caps->numColorModesSupported++],
+                 MAX_PRINT_SCALING_LENGTH, "%s", p->color_modes[i]);
+    }
+    for (int i = 0; i < p->sides_count && caps->numSidesSupported < 8; i++) {
+        snprintf(caps->sidesSupportedValues[caps->numSidesSupported++],
+                 MAX_PRINT_SCALING_LENGTH, "%s", p->sides[i]);
+    }
+    if (caps->numSidesSupported)
+        caps->sidesSupported = 1;
+    for (int i = 0; i < p->print_quality_count && caps->numSupportedQuality < MAX_QUALITY_SUPPORTED; i++) {
+        caps->supportedQuality[caps->numSupportedQuality++] = p->print_qualities[i];
+    }
+    snprintf(caps->stateMessage, sizeof caps->stateMessage, "%s", p->state_message);
+    snprintf(caps->stateReasons, sizeof caps->stateReasons, "%s", p->status);
+    caps->printerState = p->state;
+    caps->acceptingJobs = p->accepting_jobs;
 }
 
 /* ---- in-memory wprint print_ifc --------------------------------------- */
@@ -114,7 +175,7 @@ static const ifc_wprint_t mem_wprint_ifc = {
     .get_debug_stream_ifc = mem_debug_stream,
 };
 
-static media_size_t media_for_pixels(int w, int h, int dpi)
+media_size_t kp_wprint_media_for_pixels(int w, int h, int dpi)
 {
     double wi = (double)w * 1000.0 / (double)dpi;
     double hi = (double)h * 1000.0 / (double)dpi;
@@ -167,7 +228,7 @@ int kp_wprint_encode_rgba(uint32_t fmt, const uint8_t *rgba, int width, int heig
     job.num_components = 3;
     job.strip_height = 64;
 
-    media_size_t media = media_for_pixels(width, height, dpi);
+    media_size_t media = kp_wprint_media_for_pixels(width, height, dpi);
     wJob_t h = enc->start_job(1, &job, media, MEDIA_AUTO, dpi,
                               duplex ? DUPLEX_MODE_BOOK : DUPLEX_MODE_NONE,
                               DUPLEX_DRY_TIME_NORMAL,
