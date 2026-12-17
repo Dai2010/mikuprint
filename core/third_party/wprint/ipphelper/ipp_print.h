@@ -28,6 +28,8 @@ extern "C" {
 #endif // __cplusplus
 
 const ifc_print_job_t *ipp_get_print_ifc(const ifc_wprint_t *wprint_ifc);
+void ipp_print_last_status(int *ipp_status, int *http_status, int *data_started,
+        int *got_response);
 
 #ifdef __cplusplus
 #endif // __cplusplus

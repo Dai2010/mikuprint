@@ -1629,6 +1629,39 @@ void parse_printerAttributes(ipp_t *response, printer_capabilities_t *capabiliti
         capabilities->jobPagesPerSetSupported = 0;
     }
 
+    if ((attrptr = ippFindAttribute(response, "printer-state", IPP_TAG_ENUM)) != NULL) {
+        capabilities->printerState = ippGetInteger(attrptr, 0);
+    }
+    if ((attrptr = ippFindAttribute(response, "printer-is-accepting-jobs",
+            IPP_TAG_BOOLEAN)) != NULL) {
+        capabilities->acceptingJobs = ippGetBoolean(attrptr, 0) ? 1 : 0;
+    }
+    if ((attrptr = ippFindAttribute(response, "printer-state-message", IPP_TAG_TEXT)) != NULL) {
+        strlcpy(capabilities->stateMessage, ippGetString(attrptr, 0, NULL),
+                sizeof(capabilities->stateMessage));
+    }
+    capabilities->stateReasons[0] = '\0';
+    if ((attrptr = ippFindAttribute(response, "printer-state-reasons", IPP_TAG_KEYWORD)) != NULL) {
+        for (i = 0; i < ippGetCount(attrptr); i++) {
+            const char *v = ippGetString(attrptr, i, NULL);
+            if (!v || !*v) continue;
+            if (capabilities->stateReasons[0]) {
+                strlcat(capabilities->stateReasons, ",", sizeof(capabilities->stateReasons));
+            }
+            strlcat(capabilities->stateReasons, v, sizeof(capabilities->stateReasons));
+        }
+    }
+    capabilities->numMediaSources = 0;
+    if ((attrptr = ippFindAttribute(response, "media-source-supported", IPP_TAG_KEYWORD))
+            != NULL) {
+        for (i = 0; i < ippGetCount(attrptr) && capabilities->numMediaSources < 8; i++) {
+            const char *v = ippGetString(attrptr, i, NULL);
+            if (!v || !*v) continue;
+            strlcpy(capabilities->mediaSources[capabilities->numMediaSources++], v,
+                    MAX_PRINT_SCALING_LENGTH);
+        }
+    }
+
     debuglist_printerCapabilities(capabilities);
 }
 

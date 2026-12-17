@@ -108,6 +108,13 @@ typedef struct {
     unsigned int numSidesSupported;
     char colorModesSupported[8][MAX_PRINT_SCALING_LENGTH];
     unsigned int numColorModesSupported;
+    /* Extended by mikuprint: printer state and media-source names. */
+    int printerState;
+    unsigned char acceptingJobs;
+    char stateMessage[MAX_STRING];
+    char stateReasons[MAX_STRING];
+    char mediaSources[8][MAX_PRINT_SCALING_LENGTH];
+    unsigned int numMediaSources;
 } printer_capabilities_t;
 
 #endif // __PRINTER_CAPABILITIES_TYPES_H__

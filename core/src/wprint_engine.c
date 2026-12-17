@@ -1,0 +1,288 @@
+#define _POSIX_C_SOURCE 200809L
+#include "wprint_engine.h"
+#include "wprint_bridge.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "cups.h"
+#include "ipp_print.h"
+#include "ipphelper.h"
+#include "lib_wprint.h"
+#include "media.h"
+
+static pthread_once_t g_init_once = PTHREAD_ONCE_INIT;
+static int g_init_ok = 0;
+
+static const char *pw_cb(const char *prompt)
+{
+    (void)prompt;
+    return "";
+}
+
+static void init_once_fn(void)
+{
+    setenv("CUPS_USER", "guest", 1);
+    cupsSetUser("guest");
+    cupsSetPasswordCB(pw_cb);
+    if (wprintInit() != ERROR) {
+        wprintSetSourceInfo("mikuprint", "1.0", "Linux");
+        g_init_ok = 1;
+    }
+}
+
+int kp_wprint_engine_init(void)
+{
+    pthread_once(&g_init_once, init_once_fn);
+    return g_init_ok ? 0 : -1;
+}
+
+int kp_wprint_probe_caps(const char *ip, const char *path, int timeout_ms,
+                         printer_capabilities_t *out)
+{
+    if (!ip || !*ip || !out)
+        return -1;
+    if (kp_wprint_engine_init() != 0)
+        return -1;
+    if (!path || !*path)
+        path = "/ipp/print";
+
+    wprint_connect_info_t ci;
+    memset(&ci, 0, sizeof ci);
+    ci.printer_addr = ip;
+    ci.uri_path = path;
+    ci.uri_scheme = "ipp";
+    ci.port_num = kp_ipp_port();
+    ci.timeout = timeout_ms > 0 ? timeout_ms : 4000;
+    ci.requesting_user_name = "mikuprint";
+
+    memset(out, 0, sizeof *out);
+    if (wprintGetCapabilities(&ci, out) != OK)
+        return -1;
+    if (out->ippVersionMajor == 0) {
+        out->ippVersionMajor = 1;
+        out->ippVersionMinor = 1;
+    }
+    if (!out->httpResource[0])
+        snprintf(out->httpResource, sizeof out->httpResource, "%s", path);
+    if (!out->stripHeight)
+        out->stripHeight = 64;
+    return 0;
+}
+
+/* ---- job wait ---------------------------------------------------------- */
+
+static pthread_mutex_t g_job_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_wait_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_wait_cond = PTHREAD_COND_INITIALIZER;
+static int g_wait_done = 0;
+static int g_wait_result = ERROR;
+
+static void job_cb(wJob_t handle, void *parm)
+{
+    (void)handle;
+    const wprint_job_callback_params_t *p =
+        (const wprint_job_callback_params_t *)parm;
+    if (!p || p->id != WPRINT_CB_PARAM_JOB_STATE)
+        return;
+    if (p->param.state == JOB_DONE) {
+        pthread_mutex_lock(&g_wait_lock);
+        g_wait_done = 1;
+        g_wait_result = p->job_done_result;
+        pthread_cond_broadcast(&g_wait_cond);
+        pthread_mutex_unlock(&g_wait_lock);
+    }
+}
+
+static int wait_job_done(int timeout_sec)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += timeout_sec;
+    pthread_mutex_lock(&g_wait_lock);
+    while (!g_wait_done) {
+        int rc = pthread_cond_timedwait(&g_wait_cond, &g_wait_lock, &ts);
+        if (rc == ETIMEDOUT)
+            break;
+    }
+    int done = g_wait_done;
+    pthread_mutex_unlock(&g_wait_lock);
+    return done;
+}
+
+static void set_error(char *err, size_t n, const char *fmt, ...)
+{
+    if (!err || !n)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(err, n, fmt, ap);
+    va_end(ap);
+}
+
+int kp_wprint_print_file(const char *ip, const printer_capabilities_t *caps_in,
+                         const char *mime, const char *filepath, int pdf_dir_mode,
+                         int width, int height, int dpi,
+                         int duplex, int color,
+                         int *ipp_status_out, int *http_status_out,
+                         char *err, size_t errsz)
+{
+    if (err && errsz)
+        err[0] = '\0';
+    if (ipp_status_out) *ipp_status_out = -1;
+    if (http_status_out) *http_status_out = -1;
+    if (!ip || !caps_in || !mime || !filepath)
+        return -1;
+    if (kp_wprint_engine_init() != 0) {
+        set_error(err, errsz, "wprint 引擎初始化失败");
+        return -1;
+    }
+    int probe_fd = kp_tcp_connect(ip, kp_ipp_port(), 1500);
+    if (probe_fd < 0) {
+        set_error(err, errsz, "无法连接 631");
+        return -1;
+    }
+    close(probe_fd);
+
+    pthread_mutex_lock(&g_job_lock);
+
+    printer_capabilities_t caps = *caps_in;
+    if (!caps.httpResource[0])
+        snprintf(caps.httpResource, sizeof caps.httpResource, "/ipp/print");
+    if (!caps.stripHeight)
+        caps.stripHeight = 64;
+
+    wprint_job_params_t jp;
+    if (wprintGetDefaultJobParams(&jp) != OK) {
+        pthread_mutex_unlock(&g_job_lock);
+        set_error(err, errsz, "任务参数初始化失败");
+        return -1;
+    }
+    snprintf(jp.job_name, sizeof jp.job_name, "mikuprint");
+    snprintf(jp.job_originating_user_name, sizeof jp.job_originating_user_name, "guest");
+    jp.num_copies = 1;
+    jp.duplex = duplex ? DUPLEX_MODE_BOOK : DUPLEX_MODE_NONE;
+    jp.color_space = color ? COLOR_SPACE_COLOR : COLOR_SPACE_MONO;
+    if (width > 0 && height > 0 && dpi > 0) {
+        jp.media_size = kp_wprint_media_for_pixels(width, height, dpi);
+        jp.source_width = (float)width / (float)dpi;
+        jp.source_height = (float)height / (float)dpi;
+        if (caps.numSupportedResolutions == 0) {
+            caps.supportedResolutions[0] = dpi;
+            caps.numSupportedResolutions = 1;
+        }
+    } else {
+        media_size_t ms;
+        if (caps.mediaDefault[0] && ipp_find_media_size(caps.mediaDefault, &ms) >= 0)
+            jp.media_size = ms;
+        else
+            jp.media_size = ISO_A4;
+    }
+    if (wprintGetFinalJobParams(&jp, &caps) != OK) {
+        pthread_mutex_unlock(&g_job_lock);
+        set_error(err, errsz, "任务参数无可用格式");
+        return -1;
+    }
+    jp.pdf_render_resolution = jp.pixel_units > 0 ? (int)jp.pixel_units : 300;
+
+    pthread_mutex_lock(&g_wait_lock);
+    g_wait_done = 0;
+    g_wait_result = ERROR;
+    pthread_mutex_unlock(&g_wait_lock);
+
+    char dirbuf[128] = "";
+    const char *start_path = filepath;
+    if (pdf_dir_mode) {
+        const char *td = getenv("TMPDIR");
+        if (!td || !*td) td = "/tmp";
+        snprintf(dirbuf, sizeof dirbuf, "%s/kpjob-XXXXXX", td);
+        if (!mkdtemp(dirbuf)) {
+            pthread_mutex_unlock(&g_job_lock);
+            set_error(err, errsz, "临时目录创建失败");
+            return -1;
+        }
+        start_path = dirbuf;
+    }
+
+    wJob_t job = wprintStartJob(ip, kp_ipp_port(), &jp, &caps, mime, start_path,
+                                job_cb, NULL, "ipp");
+    if (job == WPRINT_BAD_JOB_HANDLE) {
+        if (dirbuf[0]) rmdir(dirbuf);
+        pthread_mutex_unlock(&g_job_lock);
+        int e = errno;
+        if (e == EBADRQC) {
+            set_error(err, errsz, "设备不支持可用打印格式");
+            return -1;
+        }
+        if (e == ENOENT) {
+            set_error(err, errsz, "无法连接 631");
+            return -1;
+        }
+        set_error(err, errsz, "无法创建打印任务: %s", strerror(e));
+        return -1;
+    }
+
+    if (pdf_dir_mode) {
+        if (wprintPage(job, 1, filepath, true, true, 0, 0, 0, 0) != OK) {
+            wprintCancelJob(job);
+            wprintEndJob(job);
+            rmdir(dirbuf);
+            pthread_mutex_unlock(&g_job_lock);
+            set_error(err, errsz, "添加页面失败");
+            return -1;
+        }
+    }
+
+    int finished = wait_job_done(60);
+    if (!finished)
+        wprintCancelJob(job);
+    wprintEndJob(job);
+    if (dirbuf[0])
+        rmdir(dirbuf);
+
+    int ipp_st = -1, http_st = -1, data_started = 0, got_response = 0;
+    int job_result = g_wait_result;
+    ipp_print_last_status(&ipp_st, &http_st, &data_started, &got_response);
+    pthread_mutex_unlock(&g_job_lock);
+
+    if (ipp_status_out) *ipp_status_out = ipp_st;
+    if (http_status_out) *http_status_out = http_st;
+
+    if (!finished) {
+        set_error(err, errsz, "打印超时");
+        return -3;
+    }
+    if (ipp_st == 0 && got_response)
+        return 0;
+    if (job_result == OK && ipp_st < 0 && http_st < 400 && got_response)
+        return 0;
+
+    if (http_st >= 400) {
+        set_error(err, errsz, "HTTP %d", http_st);
+        return -1;
+    }
+    if (ipp_st == 0x0411 || ipp_st == 0x040A || ipp_st == 0x0405) {
+        set_error(err, errsz, "设备不接受 %s", mime);
+        return -1;
+    }
+    if (ipp_st == 0x0507) {
+        set_error(err, errsz, "设备忙，稍后重试");
+        return -1;
+    }
+    if (ipp_st > 0 && got_response) {
+        set_error(err, errsz, "设备拒绝任务 (0x%04x)", ipp_st);
+        return -1;
+    }
+    if (data_started) {
+        set_error(err, errsz, "631 已发出，没有回执");
+        return -2;
+    }
+    set_error(err, errsz, "无法连接 631");
+    return -1;
+}

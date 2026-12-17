@@ -1706,8 +1706,8 @@ char *_get_print_format(const char *mime_type, const wprint_job_params_t *job_pa
         } else {
             print_format = PRINT_FORMAT_PDF;
         }
-    } else if (cap->canPrintPCLm || cap->canPrintPDF) {
-        // PCLm is a subset of PDF
+    } else if (cap->canPrintPCLm) {
+        // PCLm is a subset of PDF, but PDF-only devices do not accept PCLm.
         print_format = PRINT_FORMAT_PCLM;
 #if (USE_PWG_OVER_PCLM != 0)
         if (cap->canPrintPWG) {

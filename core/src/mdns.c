@@ -131,9 +131,11 @@ static int parse_packet(const uint8_t *p, size_t len, rr_t *rr, int maxrr)
     return n;
 }
 
-static int build_query(uint8_t *buf, int unicast)
+int kp_mdns_build_query(uint8_t *buf, size_t cap)
 {
     int nsvc = (int)(sizeof kServices / sizeof kServices[0]);
+    if (!buf || cap < 12 + sizeof kServices / sizeof kServices[0] * 40)
+        return -1;
     memset(buf, 0, 12);
     buf[5] = (uint8_t)nsvc;
 
@@ -143,6 +145,8 @@ static int build_query(uint8_t *buf, int unicast)
         while (*s) {
             const char *dot = strchr(s, '.');
             size_t l = dot ? (size_t)(dot - s) : strlen(s);
+            if (off + 1 + l + 5 > cap)
+                return -1;
             buf[off++] = (uint8_t)l;
             memcpy(buf + off, s, l);
             off += l;
@@ -153,7 +157,8 @@ static int build_query(uint8_t *buf, int unicast)
         buf[off++] = 0;
         buf[off++] = 0;
         buf[off++] = 12;
-        buf[off++] = unicast ? 0x80 : 0x00;
+        /* QU 位：请求单播回复。部分设备不回应绑定 5353 后的组播查询。 */
+        buf[off++] = 0x80;
         buf[off++] = 1;
     }
     return (int)off;
@@ -240,7 +245,11 @@ static int collect_rr(int listen_ms, rr_t *rr, int maxrr)
     setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
 
     uint8_t q[512];
-    int qlen = build_query(q, unicast);
+    int qlen = kp_mdns_build_query(q, sizeof q);
+    if (qlen <= 0) {
+        close(fd);
+        return 0;
+    }
     struct sockaddr_in to;
     memset(&to, 0, sizeof to);
     to.sin_family = AF_INET;
