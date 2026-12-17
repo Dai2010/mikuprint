@@ -68,8 +68,8 @@ class PrinterProfile {
   final String model;
   final String uuid;
   final int openPorts;
-  final int usableProtocols;
-  final int preferredProtocol;
+  int usableProtocols;
+  int preferredProtocol;
   final List<String> formats;
   final DuplexCapability duplex;
   final ColorCapability color;

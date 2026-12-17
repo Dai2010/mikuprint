@@ -124,21 +124,18 @@ static void parse_status(const char *resp, int32_t *state, char *msg, size_t msg
     if (!resp)
         return;
 
-    const char *d = strcasestr(resp, "DISPLAY=");
-    if (!d) {
-        if (strcasestr(resp, "ONLINE=TRUE") && state)
-            *state = 3;
-        return;
-    }
-    d += 8;
-    if (*d == '"')
-        d++;
     char disp[64] = "";
-    size_t i = 0;
-    while (*d && *d != '"' && *d != '\r' && *d != '\n' && i < sizeof disp - 1)
-        disp[i++] = *d++;
-    disp[i] = '\0';
-    kp_trim(disp);
+    const char *d = strcasestr(resp, "DISPLAY=");
+    if (d) {
+        d += 8;
+        if (*d == '"')
+            d++;
+        size_t i = 0;
+        while (*d && *d != '"' && *d != '\r' && *d != '\n' && i < sizeof disp - 1)
+            disp[i++] = *d++;
+        disp[i] = '\0';
+        kp_trim(disp);
+    }
     if (msg && msg_sz)
         snprintf(msg, msg_sz, "%s", disp);
     if (!state)
@@ -154,6 +151,10 @@ static void parse_status(const char *resp, int32_t *state, char *msg, size_t msg
     else if (strcasestr(disp, "Error") || strcasestr(disp, "Paper") ||
              strcasestr(disp, "Jam") || strcasestr(disp, "Door") ||
              strcasestr(disp, "Offline"))
+        *state = 5;
+    else if (strcasestr(resp, "ONLINE=TRUE"))
+        *state = 3;
+    else if (strcasestr(resp, "ONLINE=FALSE"))
         *state = 5;
 }
 
