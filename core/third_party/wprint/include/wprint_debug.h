@@ -23,9 +23,15 @@
 #include <stddef.h>
 
 /* 可移植日志：改接 mikuprint 的排障日志，未打开日志时为空操作。 */
+#ifdef __cplusplus
+extern "C" {
+#endif
 void kp_wprint_log(const char *tag, const char *fmt, ...);
 /* 可移植 strlcpy：glibc 2.35 及更早没有该符号。 */
 size_t kp_wprint_strlcpy(char *dst, const char *src, size_t size);
+#ifdef __cplusplus
+}
+#endif
 
 #define LEVEL_DEBUG     3
 #define LEVEL_INFO      4

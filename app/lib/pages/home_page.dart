@@ -68,33 +68,54 @@ class _HomePageState extends State<HomePage> {
     await AppSettings.save(s.copyWith(activePrinterIp: dev.ip));
   }
 
-  Future<PrinterProfile?> _probeLive(String ip) async {
+  Future<(PrinterProfile?, RawProbeResult)> _probeLive(String ip) async {
     try {
-      return await MikuPrintCore.ippInBackground(ip);
+      final r = await Future.wait<Object?>([
+        MikuPrintCore.ippInBackground(ip),
+        MikuPrintCore.rawInBackground(ip),
+      ]).timeout(const Duration(seconds: 10));
+      return (r[0] as PrinterProfile?, r[1] as RawProbeResult);
     } catch (_) {
-      return null;
+      return (null, (rc: -1, model: '', formats: 0, state: 0, stateMessage: ''));
     }
+  }
+
+  bool _applyLive(PrinterProfile d, PrinterProfile? ipp, RawProbeResult raw) {
+    final before = (d.usableProtocols, d.preferredProtocol, d.online);
+    if (ipp != null) {
+      d.online = true;
+      d.state = ipp.state;
+      d.stateMessage = ipp.stateMessage;
+      d.usableProtocols |= PortMask.ipp631;
+      d.preferredProtocol = PortMask.ipp631;
+    } else if (raw.rc == 0) {
+      d.online = true;
+      d.state = raw.state;
+      d.stateMessage = raw.stateMessage;
+      d.usableProtocols = (d.usableProtocols & ~PortMask.ipp631) | PortMask.raw9100;
+      d.preferredProtocol = PortMask.raw9100;
+    } else {
+      d.online = false;
+    }
+    return before.$1 != d.usableProtocols ||
+        before.$2 != d.preferredProtocol ||
+        before.$3 != d.online;
   }
 
   Future<void> _refreshActive() async {
     final dev = _current;
     if (dev == null || _refreshing) return;
     setState(() => _refreshing = true);
-    final p = await _probeLive(dev.ip);
+    final live = await _probeLive(dev.ip);
     if (!mounted) return;
     final i = _devices.indexWhere((d) => d.ip == dev.ip);
-    final ok = p != null;
-    final newState = p?.state ?? 0;
-    final newMsg = p?.stateMessage ?? '';
+    var changed = false;
     setState(() {
       _refreshing = false;
       if (i < 0) return;
-      _devices[i].online = ok;
-      if (ok) {
-        _devices[i].state = newState;
-        _devices[i].stateMessage = newMsg;
-      }
+      changed = _applyLive(_devices[i], live.$1, live.$2);
     });
+    if (changed) _persist();
   }
 
   void _scrollToDevice(int index) {
@@ -159,18 +180,16 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     if (action == 'reprobe') {
-      final p = await _probeLive(dev.ip);
-      if (!mounted) return;
-      if (p == null) {
+      final live = await _probeLive(dev.ip);
+      if (!mounted || index >= _devices.length) return;
+      setState(() => _applyLive(_devices[index], live.$1, live.$2));
+      _persist();
+      if (live.$1 == null && live.$2.rc != 0) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('无法连接 ${dev.ip}'), duration: const Duration(seconds: 2)),
         );
-        return;
       }
-      if (index < _devices.length) {
-        setState(() => _devices[index] = p);
-        _persist();
-      }
+      return;
     }
   }
 

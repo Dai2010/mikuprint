@@ -73,7 +73,12 @@ static const char *pattrs[] = {
         "print-scaling-default",
         "job-pages-per-set-supported",
         "mopria-certified",
-        "mopria_certified"
+        "mopria_certified",
+        "media-source-supported",
+        "printer-state",
+        "printer-is-accepting-jobs",
+        "printer-state-message",
+        "printer-state-reasons"
 };
 
 static void _init(const ifc_printer_capabilities_t *this_p,

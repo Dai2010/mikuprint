@@ -68,9 +68,13 @@ class PrinterProfile {
   final String model;
   final String uuid;
   final int openPorts;
-  final int usableProtocols;
-  final int preferredProtocol;
+  int usableProtocols;
+  int preferredProtocol;
   final List<String> formats;
+  final int formatMask;
+  final String ippPath;
+  final String failReason;
+  final String mdnsPdl;
   final DuplexCapability duplex;
   final ColorCapability color;
   final String status;
@@ -106,6 +110,10 @@ class PrinterProfile {
     required this.usableProtocols,
     required this.preferredProtocol,
     required this.formats,
+    int? formatMask,
+    this.ippPath = '',
+    this.failReason = '',
+    this.mdnsPdl = '',
     required this.duplex,
     required this.color,
     this.status = '',
@@ -131,7 +139,7 @@ class PrinterProfile {
     this.canPrintPcl6 = false,
     this.canPrintPs = false,
     this.online = true,
-  });
+  }) : formatMask = formatMask ?? encodeFormats(formats);
 
   bool get hasScanner => scanProtocols != 0;
 
@@ -198,6 +206,10 @@ Map<String, Object?> profileToJson(PrinterProfile p) => {
       'usableProtocols': p.usableProtocols,
       'preferredProtocol': p.preferredProtocol,
       'formats': p.formats,
+      'formatMask': p.formatMask,
+      'ippPath': p.ippPath,
+      'failReason': p.failReason,
+      'mdnsPdl': p.mdnsPdl,
       'duplex': p.duplex.index,
       'color': p.color.index,
       'scanProtocols': p.scanProtocols,
@@ -229,6 +241,7 @@ PrinterProfile profileFromJson(Map<String, Object?> j) {
       ((v as List?) ?? const []).whereType<String>().toList();
   List<int> intList(Object? v) =>
       ((v as List?) ?? const []).whereType<num>().map((e) => e.toInt()).toList();
+  final formats = ((j['formats'] as List?) ?? const []).whereType<String>().toList();
   return PrinterProfile(
     ip: (j['ip'] as String?) ?? '',
     rawName: (j['rawName'] as String?) ?? '',
@@ -237,7 +250,11 @@ PrinterProfile profileFromJson(Map<String, Object?> j) {
     openPorts: asInt(j['openPorts']),
     usableProtocols: asInt(j['usableProtocols']),
     preferredProtocol: asInt(j['preferredProtocol']),
-    formats: ((j['formats'] as List?) ?? const []).whereType<String>().toList(),
+    formats: formats,
+    formatMask: j['formatMask'] is num ? asInt(j['formatMask']) : encodeFormats(formats),
+    ippPath: (j['ippPath'] as String?) ?? '',
+    failReason: (j['failReason'] as String?) ?? '',
+    mdnsPdl: (j['mdnsPdl'] as String?) ?? '',
     duplex: DuplexCapability.values[asInt(j['duplex']).clamp(0, 2)],
     color: ColorCapability.values[asInt(j['color']).clamp(0, 2)],
     scanProtocols: asInt(j['scanProtocols']),
@@ -264,11 +281,21 @@ PrinterProfile profileFromJson(Map<String, Object?> j) {
 }
 
 /// 与 core 的 KP_FMT_* 位掩码一致。
+const kpFormatNames = ['URF', 'PWG', 'PCLm', 'PDF', 'PCL6', 'PCL5', 'HBP', 'PS'];
+
 List<String> decodeFormats(int mask) {
-  const names = ['URF', 'PWG', 'PCLm', 'PDF', 'PCL6', 'PCL5', 'HBP', 'PS'];
   final out = <String>[];
-  for (var i = 0; i < names.length; i++) {
-    if ((mask & (1 << i)) != 0) out.add(names[i]);
+  for (var i = 0; i < kpFormatNames.length; i++) {
+    if ((mask & (1 << i)) != 0) out.add(kpFormatNames[i]);
   }
   return out;
+}
+
+int encodeFormats(List<String> formats) {
+  var mask = 0;
+  for (final f in formats) {
+    final i = kpFormatNames.indexOf(f);
+    if (i >= 0) mask |= 1 << i;
+  }
+  return mask;
 }

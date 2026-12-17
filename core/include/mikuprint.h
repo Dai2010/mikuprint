@@ -59,6 +59,16 @@ typedef enum {
     KP_COLOR_COLOR   = 2
 } kp_color_t;
 
+/* Capability field source; larger value wins during merge. */
+enum {
+    KP_CAP_SRC_NONE    = 0,
+    KP_CAP_SRC_HISTORY = 1,
+    KP_CAP_SRC_PJL     = 2,
+    KP_CAP_SRC_1284    = 3,
+    KP_CAP_SRC_MDNS    = 4,
+    KP_CAP_SRC_IPP     = 5
+};
+
 /* Stage 1 output. */
 typedef struct {
     char    ip[46];
@@ -118,7 +128,46 @@ typedef struct {
     uint8_t     can_print_pcl5;
     uint8_t     can_print_pcl6;
     uint8_t     can_print_ps;
+    char        ipp_path[128];
+    char        mdns_pdl[256];
+    char        fail_reason[192];
+    uint8_t     format_source;
+    uint8_t     color_source;
+    uint8_t     duplex_source;
+    uint8_t     media_source;
+    uint8_t     state_source;
+    uint8_t     rp_source;
+    uint8_t     ipp_version_major;
+    uint8_t     ipp_version_minor;
 } kp_device_profile_t;
+
+/* Merge a device-declared format mask into a profile with source precedence.
+ * Empty masks never overwrite an existing declaration. */
+void kp_cap_merge_formats(kp_device_profile_t *p, uint32_t formats, uint8_t source);
+const char *kp_cap_source_name(uint8_t source);
+
+/* Remember the latest merged capability profile in-process (keyed by IP/UUID). */
+void kp_cap_cache_store(const kp_device_profile_t *p);
+int  kp_cap_cache_get(const char *id, kp_device_profile_t *out);
+
+/* Pure planning layer for non-IPP transports (raw 9100, later LPD/WSD).
+ * IPP 631 format selection and job flow belong to the embedded wprint engine. */
+enum { KP_TRANSPORT_IPP = 0, KP_TRANSPORT_RAW = 1 };
+
+typedef struct {
+    uint32_t format;
+    uint8_t  transport;
+} kp_print_candidate_t;
+
+typedef struct {
+    kp_print_candidate_t items[10];
+    int  count;
+    char error[192];
+} kp_print_plan_t;
+
+void kp_plan_print(const kp_device_profile_t *caps, uint8_t protocol,
+                   uint32_t formats, uint32_t learned_format,
+                   kp_print_plan_t *out);
 
 typedef void (*kp_progress_fn)(int scanned, int total, void *ud);
 typedef void (*kp_found_fn)(const kp_discovered_device_t *dev, void *ud);
