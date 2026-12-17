@@ -63,6 +63,7 @@ void kp_log_blob(const char *tag, const void *data, size_t n);
 void kp_cap_profile_merge(kp_device_profile_t *dst,
                           const kp_device_profile_t *src, uint8_t source);
 void kp_cap_derive_flags(kp_device_profile_t *p);
+void kp_cap_cache_set_lpd(const char *ip, const char *queue);
 
 /* IPP. */
 int kp_ipp_get_attributes(const char *ip, int timeout_ms,

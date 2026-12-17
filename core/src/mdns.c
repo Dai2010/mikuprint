@@ -32,6 +32,7 @@ static const char *kServices[] = {
     "_ipp._tcp.local",
     "_ipps._tcp.local",
     "_pdl-datastream._tcp.local",
+    "_printer._tcp.local",
     "_uscan._tcp.local",
     "_uscans._tcp.local",
     "_scantype._tcp.local",
@@ -305,6 +306,8 @@ static int service_kind(const char *instance)
         return 5;
     if (strcasestr(instance, "._pdl-datastream._tcp"))
         return 2;
+    if (strcasestr(instance, "._printer._tcp"))
+        return 6;
     if (strcasestr(instance, "._ipps._tcp"))
         return 1;
     if (strcasestr(instance, "._ipp._tcp"))
@@ -316,6 +319,24 @@ static void set_if_empty(char *dst, size_t n, const char *v)
 {
     if (!dst[0] && v && *v)
         snprintf(dst, n, "%s", v);
+}
+
+int kp_mdns_lpd_queue(const char *ip, char *queue, size_t n, int listen_ms)
+{
+    if (!ip || !*ip || !queue || n < 2)
+        return -1;
+    queue[0] = '\0';
+    kp_discovered_device_t found[MAX_MDNS_DEV];
+    int nf = kp_mdns_discover(found, MAX_MDNS_DEV,
+                              listen_ms > 0 ? listen_ms : 1200);
+    for (int i = 0; i < nf; i++) {
+        if (!strcmp(found[i].ip, ip) && found[i].lpd_queue[0]) {
+            snprintf(queue, n, "%s", found[i].lpd_queue);
+            kp_lpd_register(ip, queue);
+            return 0;
+        }
+    }
+    return -1;
 }
 
 int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
@@ -363,6 +384,9 @@ int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
         } else if (kind == 2) {
             if (port == 9100 || port == 0)
                 d->open_ports |= KP_PORT_RAW_9100;
+        } else if (kind == 6) {
+            if (port == 515 || port == 0)
+                d->open_ports |= KP_PORT_LPD_515;
         } else if (kind == 3) {
             d->scan_protocols |= KP_SCAN_ESCL;
             d->open_ports |= KP_PORT_HTTP;
@@ -375,7 +399,8 @@ int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
         }
 
         char instance_name[128] = "";
-        if ((kind == 0 || kind == 1 || kind == 2) && !instance_name[0])
+        if ((kind == 0 || kind == 1 || kind == 2 || kind == 6) &&
+            !instance_name[0])
             strip_service(rr[r].name, instance_name, sizeof instance_name);
         if (instance_name[0])
             set_if_empty(d->name, sizeof d->name, instance_name);
@@ -390,8 +415,12 @@ int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
                 set_if_empty(d->mdns_ty, sizeof d->mdns_ty, v);
             if (txt_get(rr[t].txt, rr[t].txt_len, "UUID", v, sizeof v) == 0)
                 set_if_empty(d->uuid, sizeof d->uuid, v);
-            if (txt_get(rr[t].txt, rr[t].txt_len, "rp", v, sizeof v) == 0)
-                set_if_empty(d->mdns_rp, sizeof d->mdns_rp, v);
+            if (txt_get(rr[t].txt, rr[t].txt_len, "rp", v, sizeof v) == 0) {
+                if (kind == 6)
+                    set_if_empty(d->lpd_queue, sizeof d->lpd_queue, v);
+                else
+                    set_if_empty(d->mdns_rp, sizeof d->mdns_rp, v);
+            }
             if (txt_get(rr[t].txt, rr[t].txt_len, "note", v, sizeof v) == 0)
                 set_if_empty(d->mdns_note, sizeof d->mdns_note, v);
             if (txt_get(rr[t].txt, rr[t].txt_len, "product", v, sizeof v) == 0)
@@ -416,6 +445,7 @@ static void merge_fields(kp_discovered_device_t *dst,
     set_if_empty(dst->mdns_note, sizeof dst->mdns_note, src->mdns_note);
     set_if_empty(dst->mdns_product, sizeof dst->mdns_product, src->mdns_product);
     set_if_empty(dst->mdns_adminurl, sizeof dst->mdns_adminurl, src->mdns_adminurl);
+    set_if_empty(dst->lpd_queue, sizeof dst->lpd_queue, src->lpd_queue);
     dst->open_ports |= src->open_ports;
     dst->scan_protocols |= src->scan_protocols;
 }

@@ -57,6 +57,9 @@ class _HomePageState extends State<HomePage> {
       _defaultPaper = settings.paper;
       _active = idx;
     });
+    for (final d in saved) {
+      if (d.lpdQueue.isNotEmpty) MikuPrintCore.registerLpdQueue(d.ip, d.lpdQueue);
+    }
     _scrollToDevice(idx);
     _refreshActive();
   }
@@ -68,20 +71,46 @@ class _HomePageState extends State<HomePage> {
     await AppSettings.save(s.copyWith(activePrinterIp: dev.ip));
   }
 
-  Future<(PrinterProfile?, RawProbeResult)> _probeLive(String ip) async {
+  Future<(PrinterProfile?, RawProbeResult, String)> _probeLive(
+    String ip, {
+    String knownLpd = '',
+  }) async {
     try {
-      final r = await Future.wait<Object?>([
+      final futures = <Future<Object?>>[
         MikuPrintCore.ippInBackground(ip),
         MikuPrintCore.rawInBackground(ip),
-      ]).timeout(const Duration(seconds: 10));
-      return (r[0] as PrinterProfile?, r[1] as RawProbeResult);
+      ];
+      if (knownLpd.isEmpty) futures.add(MikuPrintCore.lpdQueueInBackground(ip));
+      final r = await Future.wait<Object?>(futures)
+          .timeout(const Duration(seconds: 10));
+      return (
+        r[0] as PrinterProfile?,
+        r[1] as RawProbeResult,
+        knownLpd.isEmpty ? r[2] as String : knownLpd,
+      );
     } catch (_) {
-      return (null, (rc: -1, model: '', formats: 0, state: 0, stateMessage: ''));
+      return (
+        null,
+        (rc: -1, model: '', formats: 0, state: 0, stateMessage: ''),
+        knownLpd,
+      );
     }
   }
 
-  bool _applyLive(PrinterProfile d, PrinterProfile? ipp, RawProbeResult raw) {
-    final before = (d.usableProtocols, d.preferredProtocol, d.online);
+  bool _applyLive(
+    PrinterProfile d,
+    PrinterProfile? ipp,
+    RawProbeResult raw,
+    String lpdQueue,
+  ) {
+    final before =
+        (d.usableProtocols, d.preferredProtocol, d.online, d.lpdQueue);
+    if (lpdQueue.isNotEmpty) {
+      if (d.lpdQueue != lpdQueue) d.lpdQueue = lpdQueue;
+      if ((d.usableProtocols & PortMask.lpd515) == 0) {
+        d.usableProtocols |= PortMask.lpd515;
+      }
+    }
     if (ipp != null) {
       d.online = true;
       d.state = ipp.state;
@@ -99,21 +128,22 @@ class _HomePageState extends State<HomePage> {
     }
     return before.$1 != d.usableProtocols ||
         before.$2 != d.preferredProtocol ||
-        before.$3 != d.online;
+        before.$3 != d.online ||
+        before.$4 != d.lpdQueue;
   }
 
   Future<void> _refreshActive() async {
     final dev = _current;
     if (dev == null || _refreshing) return;
     setState(() => _refreshing = true);
-    final live = await _probeLive(dev.ip);
+    final live = await _probeLive(dev.ip, knownLpd: dev.lpdQueue);
     if (!mounted) return;
     final i = _devices.indexWhere((d) => d.ip == dev.ip);
     var changed = false;
     setState(() {
       _refreshing = false;
       if (i < 0) return;
-      changed = _applyLive(_devices[i], live.$1, live.$2);
+      changed = _applyLive(_devices[i], live.$1, live.$2, live.$3);
     });
     if (changed) _persist();
   }
@@ -180,9 +210,9 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     if (action == 'reprobe') {
-      final live = await _probeLive(dev.ip);
+      final live = await _probeLive(dev.ip, knownLpd: dev.lpdQueue);
       if (!mounted || index >= _devices.length) return;
-      setState(() => _applyLive(_devices[index], live.$1, live.$2));
+      setState(() => _applyLive(_devices[index], live.$1, live.$2, live.$3));
       _persist();
       if (live.$1 == null && live.$2.rc != 0) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -224,6 +254,9 @@ class _HomePageState extends State<HomePage> {
         const SnackBar(content: Text('该设备不支持打印'), duration: Duration(seconds: 2)),
       );
       return;
+    }
+    if (dev.lpdQueue.isNotEmpty) {
+      MikuPrintCore.registerLpdQueue(dev.ip, dev.lpdQueue);
     }
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => PrintPage(printer: dev)),

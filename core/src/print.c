@@ -475,6 +475,11 @@ int kp_print_document(const char *ip, const char *mime,
     if (copies <= 0)
         copies = 1;
     const char *fmt = mime && *mime ? mime : "application/pdf";
+    if (kp_ipp_circuit_open(ip)) {
+        if (err && errsz)
+            snprintf(err, errsz, "无法连接 631（IP 服务暂不可用）");
+        return -1;
+    }
 
     char tmp[256] = "";
     if (write_file_temp(data, len, tmp, sizeof tmp) != 0) {
@@ -524,11 +529,14 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
     resolve_caps(ip, formats, &prof, &caps);
 
     char last[192] = "设备未声明可用格式";
+    if ((protocol & KP_PORT_IPP_631) && kp_ipp_circuit_open(ip))
+        snprintf(last, sizeof last, "631 暂不可用");
     if (err && errsz)
         snprintf(err, errsz, "%s", last);
 
-    /* IPP 631：wprint/ipphelper 任务流程。 */
-    if ((protocol & KP_PORT_IPP_631) && ipp_can_raster(&caps)) {
+    /* IPP 631：wprint/ipphelper 任务流程；熔断开启时直接跳过。 */
+    if ((protocol & KP_PORT_IPP_631) && !kp_ipp_circuit_open(ip) &&
+        ipp_can_raster(&caps)) {
         char ppm[256] = "";
         if (write_ppm_temp(rgba, width, height, dpi, ppm, sizeof ppm) != 0) {
             if (err && errsz)
@@ -555,7 +563,7 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
                               st == 0x0405;
         int connect_fail = (st < 0 && http_st < 0);
         int can_fallback = (rc == -1) && (explicit_reject || connect_fail) &&
-                           (protocol & KP_PORT_RAW_9100);
+                           (protocol & (KP_PORT_RAW_9100 | KP_PORT_LPD_515));
         if (!can_fallback) {
             if (err && errsz)
                 snprintf(err, errsz, "%s", e[0] ? e : "发送失败");
@@ -565,7 +573,7 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
         snprintf(last, sizeof last, "%s", e[0] ? e : "631 失败");
     }
 
-    if (!(protocol & KP_PORT_RAW_9100)) {
+    if (!(protocol & (KP_PORT_RAW_9100 | KP_PORT_LPD_515))) {
         if (err && errsz)
             snprintf(err, errsz, "%s", last);
         return -1;
@@ -596,11 +604,12 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
     int rc = -1;
     for (int i = 0; i < plan.count; i++) {
         kp_print_candidate_t *c = &plan.items[i];
-        if (c->transport != KP_TRANSPORT_RAW)
+        int is_lpd = c->transport == KP_TRANSPORT_LPD;
+        if (c->transport != KP_TRANSPORT_RAW && !is_lpd)
             continue;
 
         const char *lang = raw_pjl_lang(c->format);
-        if (!lang) {
+        if (!is_lpd && !lang) {
             snprintf(last, sizeof last, "%s 编码尚未实现",
                      kp_format_name(c->format));
             continue;
@@ -625,7 +634,30 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
             continue;
         }
 
-        int r = raw_send(ip, lang, (const uint8_t *)doc.p, doc.len, 8000);
+        int r;
+        if (is_lpd) {
+            char lerr[128] = "";
+            kp_log_line("LPD %s %zu bytes", prof.lpd_queue, doc.len);
+            r = kp_lpd_send_file(ip, prof.lpd_queue,
+                                 (const uint8_t *)doc.p, doc.len, 8000,
+                                 lerr, sizeof lerr);
+            kp_buf_free(&doc);
+            if (r == 0) {
+                learned_set(ip, prof.uuid, c->format);
+                rc = 0;
+                break;
+            }
+            if (r == -2) {
+                snprintf(last, sizeof last, "%s：LPD 已发出，没有回执",
+                         kp_format_name(c->format));
+                break;
+            }
+            snprintf(last, sizeof last, "%s：%s", kp_format_name(c->format),
+                     lerr[0] ? lerr : "LPD 515 连不上");
+            continue;
+        }
+
+        r = raw_send(ip, lang, (const uint8_t *)doc.p, doc.len, 8000);
         kp_buf_free(&doc);
         if (r == 0) {
             learned_set(ip, prof.uuid, c->format);

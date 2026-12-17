@@ -16,9 +16,10 @@ static void progress(int done, int total, void *ud)
 
 static void dump_device(const kp_discovered_device_t *d)
 {
-    printf("%-16s  ports=%s%s%s  scan=%s  name=%s\n", d->ip,
+    printf("%-16s  ports=%s%s%s%s  scan=%s  name=%s\n", d->ip,
            (d->open_ports & KP_PORT_IPP_631) ? "631 " : "",
            (d->open_ports & KP_PORT_RAW_9100) ? "9100 " : "",
+           (d->open_ports & KP_PORT_LPD_515) ? "515 " : "",
            d->is_cups ? "(CUPS) " : "",
            d->scan_protocols ? "yes" : "no",
            d->name[0] ? d->name : "未命名设备");
@@ -50,10 +51,12 @@ static void print_profile(const kp_device_profile_t *pp, int rc)
     printf("name      : %s\n", p.name[0] ? p.name : "未命名设备");
     printf("model     : %s\n", p.model);
     printf("uuid      : %s\n", p.uuid);
-    printf("usable    : %s%s\n",
+    printf("usable    : %s%s%s\n",
            (p.usable_protocols & KP_PORT_IPP_631) ? "IPP(631) " : "",
-           (p.usable_protocols & KP_PORT_RAW_9100) ? "Raw(9100)" : "");
+           (p.usable_protocols & KP_PORT_RAW_9100) ? "Raw(9100) " : "",
+           (p.usable_protocols & KP_PORT_LPD_515) ? "LPD(515)" : "");
     printf("preferred : %s\n", kp_protocol_name(p.preferred_protocol));
+    printf("lpd-queue : %s\n", p.lpd_queue[0] ? p.lpd_queue : "");
     printf("formats   : %s\n", fmt);
     printf("duplex    : %d\n", (int)p.duplex);
     printf("color     : %d\n", (int)p.color);
@@ -103,7 +106,7 @@ static int cmd_probe_dev(int argc, char **argv)
 {
     if (argc < 4) {
         fprintf(stderr,
-                "用法: kpcli probe-dev <ip> <631|9100|both> [pdl] [rp]\n");
+                "用法: kpcli probe-dev <ip> <631|9100|both> [pdl] [rp] [lpd_queue]\n");
         return 1;
     }
     kp_discovered_device_t dev;
@@ -119,6 +122,10 @@ static int cmd_probe_dev(int argc, char **argv)
         snprintf(dev.mdns_pdl, sizeof dev.mdns_pdl, "%s", argv[4]);
     if (argc > 5)
         snprintf(dev.mdns_rp, sizeof dev.mdns_rp, "%s", argv[5]);
+    if (argc > 6 && argv[6][0]) {
+        dev.open_ports |= KP_PORT_LPD_515;
+        snprintf(dev.lpd_queue, sizeof dev.lpd_queue, "%s", argv[6]);
+    }
 
     kp_device_profile_t p;
     memset(&p, 0, sizeof p);
@@ -148,26 +155,48 @@ static uint32_t parse_fmt_list(const char *s)
     return mask;
 }
 
+static const char *transport_name(uint8_t t)
+{
+    if (t == KP_TRANSPORT_RAW) return "raw";
+    if (t == KP_TRANSPORT_LPD) return "lpd";
+    return "ipp";
+}
+
 /* 离线测试用：只跑纯函数规划层，不碰网络。 */
 static int cmd_plan(int argc, char **argv)
 {
     if (argc < 4) {
-        fprintf(stderr, "用法: kpcli plan <631|9100|both> <formats> [learned]\n");
+        fprintf(stderr,
+                "用法: kpcli plan <631|9100|lpd|both|...> <formats> [learned]\n");
         return 1;
     }
     uint8_t protocol = 0;
-    if (!strcmp(argv[2], "631"))
-        protocol = KP_PORT_IPP_631;
-    else if (!strcmp(argv[2], "9100"))
-        protocol = KP_PORT_RAW_9100;
-    else
-        protocol = KP_PORT_IPP_631 | KP_PORT_RAW_9100;
+    char pbuf[64];
+    snprintf(pbuf, sizeof pbuf, "%s", argv[2]);
+    char *psave = NULL;
+    for (char *t = strtok_r(pbuf, "+, ", &psave); t;
+         t = strtok_r(NULL, "+, ", &psave)) {
+        if (!strcasecmp(t, "631") || !strcasecmp(t, "ipp"))
+            protocol |= KP_PORT_IPP_631;
+        else if (!strcasecmp(t, "9100") || !strcasecmp(t, "raw"))
+            protocol |= KP_PORT_RAW_9100;
+        else if (!strcasecmp(t, "lpd") || !strcasecmp(t, "515"))
+            protocol |= KP_PORT_LPD_515;
+        else if (!strcasecmp(t, "both"))
+            protocol |= KP_PORT_IPP_631 | KP_PORT_RAW_9100;
+        else {
+            fprintf(stderr, "未知协议: %s\n", t);
+            return 1;
+        }
+    }
 
     uint32_t formats = parse_fmt_list(argv[3]);
     uint32_t learned = argc > 4 ? parse_fmt_list(argv[4]) : 0;
     kp_device_profile_t prof;
     memset(&prof, 0, sizeof prof);
     prof.supported_formats = formats;
+    if (protocol & KP_PORT_LPD_515)
+        snprintf(prof.lpd_queue, sizeof prof.lpd_queue, "testq");
 
     kp_print_plan_t plan;
     kp_plan_print(&prof, protocol, formats, learned, &plan);
@@ -175,9 +204,63 @@ static int cmd_plan(int argc, char **argv)
     for (int i = 0; i < plan.count; i++) {
         printf("%d %s %s\n", i + 1,
                kp_format_name(plan.items[i].format),
-               plan.items[i].transport == KP_TRANSPORT_RAW ? "raw" : "ipp");
+               transport_name(plan.items[i].transport));
     }
     printf("error=%s\n", plan.error);
+    return 0;
+}
+
+/* 离线测试用：按 RFC 1179 把一份数据投进 LPD 队列。 */
+static int cmd_lpd_send(int argc, char **argv)
+{
+    if (argc < 5) {
+        fprintf(stderr, "用法: kpcli lpd-send <ip> <queue> <文件>\n");
+        return 1;
+    }
+    FILE *f = fopen(argv[4], "rb");
+    if (!f) {
+        fprintf(stderr, "打不开 %s\n", argv[4]);
+        return 1;
+    }
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *buf = malloc((size_t)len);
+    if (!buf || (len > 0 && fread(buf, 1, (size_t)len, f) != (size_t)len)) {
+        fclose(f);
+        free(buf);
+        fprintf(stderr, "读文件失败\n");
+        return 1;
+    }
+    fclose(f);
+    char err[192] = "";
+    int rc = kp_lpd_send_file(argv[2], argv[3], buf, (size_t)len, 5000,
+                              err, sizeof err);
+    printf("rc=%d %s\n", rc, err);
+    free(buf);
+    return rc == 0 ? 0 : 1;
+}
+
+/* 离线测试用：同一进程连续探测两次 IPP，验证第二次是否被熔断跳过。 */
+static int cmd_circuit_probe(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "用法: kpcli circuit-probe <ip> [timeout_ms]\n");
+        return 1;
+    }
+    int ms = argc > 3 ? atoi(argv[3]) : 500;
+    if (ms <= 0) ms = 500;
+    kp_device_profile_t p;
+    memset(&p, 0, sizeof p);
+    long long t0 = kp_now_ms();
+    int r1 = kp_ipp_get_attributes(argv[2], ms, &p);
+    long long d1 = kp_now_ms() - t0;
+    memset(&p, 0, sizeof p);
+    t0 = kp_now_ms();
+    int r2 = kp_ipp_get_attributes(argv[2], ms, &p);
+    long long d2 = kp_now_ms() - t0;
+    printf("first=%d first_ms=%lld second=%d second_ms=%lld\n",
+           r1, d1, r2, d2);
     return 0;
 }
 
@@ -310,7 +393,7 @@ static int cmd_print(int argc, char **argv)
 static int cmd_testpage(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "用法: kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi] [ipp|raw]\n");
+        fprintf(stderr, "用法: kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi] [ipp|raw|lpd]\n");
         return 1;
     }
     const char *ip = argv[2];
@@ -332,6 +415,11 @@ static int cmd_testpage(int argc, char **argv)
     uint8_t port = KP_PORT_IPP_631;
     if (argc > 5 && strcmp(argv[5], "raw") == 0)
         port = KP_PORT_RAW_9100;
+    if (argc > 5 && strcmp(argv[5], "lpd") == 0) {
+        port = KP_PORT_LPD_515;
+        const char *q = getenv("KP_LPD_QUEUE");
+        kp_lpd_register(ip, (q && *q) ? q : "duerqxesz5090");
+    }
 
     int w = dpi * 2480 / 300;
     int h = dpi * 3508 / 300;
@@ -667,12 +755,14 @@ int main(int argc, char **argv)
                 "用法: kpcli scan [a.b.c.0/24] | kpcli probe <ip>\n"
                 "      kpcli probe-dev <ip> <631|9100|both> [pdl] [rp]\n"
                 "      kpcli mdnsquery\n"
-                "      kpcli plan <631|9100|both> <formats> [learned]\n"
+                "      kpcli plan <631|9100|lpd|both|...> <formats> [learned]\n"
+                "      kpcli lpd-send <ip> <queue> <文件>\n"
+                "      kpcli circuit-probe <ip> [timeout_ms]\n"
                 "      kpcli scan-cap <ip>\n"
                 "      kpcli scan-run <ip> [platen|adf|adf-duplex] [dpi] [outdir]\n"
                 "      kpcli print <ip> <文件> [mime]\n"
                 "      kpcli print-raw <ip> <文件> <PDF|PCL|POSTSCRIPT>\n"
-                "      kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi]\n"
+                "      kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi] [ipp|raw|lpd]\n"
                 "      kpcli urfdump <文件> [color] [dpi] [w] [h]\n"
                 "      kpcli wprintdump <文件> <pwg|pclm> [color] [dpi] [w] [h]\n"
                 "      kpcli pwgdump <文件> [dpi]\n"
@@ -691,6 +781,10 @@ int main(int argc, char **argv)
         return cmd_mdnsquery();
     if (strcmp(argv[1], "plan") == 0)
         return cmd_plan(argc, argv);
+    if (strcmp(argv[1], "lpd-send") == 0)
+        return cmd_lpd_send(argc, argv);
+    if (strcmp(argv[1], "circuit-probe") == 0)
+        return cmd_circuit_probe(argc, argv);
     if (strcmp(argv[1], "scan-cap") == 0)
         return cmd_scan_cap(argc, argv);
     if (strcmp(argv[1], "scan-run") == 0)

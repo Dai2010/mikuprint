@@ -406,6 +406,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
       mdnsNote: b.mdnsNote.isNotEmpty ? b.mdnsNote : a.mdnsNote,
       mdnsProduct: b.mdnsProduct.isNotEmpty ? b.mdnsProduct : a.mdnsProduct,
       mdnsAdminurl: b.mdnsAdminurl.isNotEmpty ? b.mdnsAdminurl : a.mdnsAdminurl,
+      lpdQueue: b.lpdQueue.isNotEmpty ? b.lpdQueue : a.lpdQueue,
     );
   }
 
@@ -434,6 +435,7 @@ class _DeviceSelectPageState extends State<DeviceSelectPage> {
         mdnsPdl: p.mdnsPdl,
         mdnsRp: p.ippPath == '/ipp/print' ? '' : p.ippPath,
         scanProtocols: p.scanProtocols,
+        lpdQueue: p.lpdQueue,
       ));
     }
     for (final d in _found) {

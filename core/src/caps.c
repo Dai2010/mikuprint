@@ -3,6 +3,7 @@
 
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -150,6 +151,8 @@ void kp_cap_profile_merge(kp_device_profile_t *dst,
             dst->preferred_protocol = KP_PORT_IPP_631;
         else if (dst->usable_protocols & KP_PORT_RAW_9100)
             dst->preferred_protocol = KP_PORT_RAW_9100;
+        else if (dst->usable_protocols & KP_PORT_LPD_515)
+            dst->preferred_protocol = KP_PORT_LPD_515;
     }
     kp_cap_derive_flags(dst);
 }
@@ -171,12 +174,42 @@ void kp_cap_cache_store(const kp_device_profile_t *p)
     if (!p || (!p->ip[0] && !p->uuid[0]))
         return;
     pthread_mutex_lock(&g_cap_lock);
-    int slot = -1;
+    int slot = -1, existing = -1;
     for (int i = 0; i < KP_CAP_SLOTS; i++) {
         if (g_caps[i].valid &&
             ((p->ip[0] && !strcmp(g_caps[i].ip, p->ip)) ||
              (p->uuid[0] && g_caps[i].uuid[0] &&
               !strcasecmp(g_caps[i].uuid, p->uuid)))) {
+            slot = i;
+            existing = i;
+            break;
+        }
+        if (slot < 0 && !g_caps[i].valid)
+            slot = i;
+    }
+    if (slot < 0)
+        slot = 0;
+    char keep_lpd[128] = "";
+    if (existing >= 0 && !p->lpd_queue[0] && g_caps[existing].p.lpd_queue[0])
+        snprintf(keep_lpd, sizeof keep_lpd, "%s", g_caps[existing].p.lpd_queue);
+    g_caps[slot].valid = 1;
+    snprintf(g_caps[slot].ip, sizeof g_caps[slot].ip, "%s", p->ip);
+    snprintf(g_caps[slot].uuid, sizeof g_caps[slot].uuid, "%s", p->uuid);
+    g_caps[slot].p = *p;
+    if (keep_lpd[0])
+        snprintf(g_caps[slot].p.lpd_queue, sizeof g_caps[slot].p.lpd_queue,
+                 "%s", keep_lpd);
+    pthread_mutex_unlock(&g_cap_lock);
+}
+
+void kp_cap_cache_set_lpd(const char *ip, const char *queue)
+{
+    if (!ip || !*ip || !queue || !*queue)
+        return;
+    pthread_mutex_lock(&g_cap_lock);
+    int slot = -1;
+    for (int i = 0; i < KP_CAP_SLOTS; i++) {
+        if (g_caps[i].valid && !strcmp(g_caps[i].ip, ip)) {
             slot = i;
             break;
         }
@@ -185,11 +218,100 @@ void kp_cap_cache_store(const kp_device_profile_t *p)
     }
     if (slot < 0)
         slot = 0;
-    g_caps[slot].valid = 1;
-    snprintf(g_caps[slot].ip, sizeof g_caps[slot].ip, "%s", p->ip);
-    snprintf(g_caps[slot].uuid, sizeof g_caps[slot].uuid, "%s", p->uuid);
-    g_caps[slot].p = *p;
+    if (!g_caps[slot].valid) {
+        memset(&g_caps[slot], 0, sizeof g_caps[slot]);
+        g_caps[slot].valid = 1;
+        snprintf(g_caps[slot].ip, sizeof g_caps[slot].ip, "%s", ip);
+        snprintf(g_caps[slot].p.ip, sizeof g_caps[slot].p.ip, "%s", ip);
+    }
+    snprintf(g_caps[slot].p.lpd_queue, sizeof g_caps[slot].p.lpd_queue,
+             "%s", queue);
     pthread_mutex_unlock(&g_cap_lock);
+}
+
+/* ---- 631 health circuit breaker -------------------------------------- */
+
+#define KP_HEALTH_SLOTS 16
+static pthread_mutex_t g_health_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    int used;
+    char ip[46];
+    int fails;
+    long long open_until;
+} g_health[KP_HEALTH_SLOTS];
+
+static long long circuit_cooldown_ms(int fails)
+{
+    long long base = 60000;
+    const char *e = getenv("KP_IPP_CIRCUIT_MS");
+    if (e && *e) {
+        long long v = atoll(e);
+        if (v > 0)
+            base = v;
+    }
+    if (fails < 1)
+        fails = 1;
+    if (fails > 5)
+        fails = 5;
+    return base * fails;
+}
+
+int kp_ipp_circuit_open(const char *ip)
+{
+    if (!ip || !*ip)
+        return 0;
+    int open = 0;
+    pthread_mutex_lock(&g_health_lock);
+    for (int i = 0; i < KP_HEALTH_SLOTS; i++) {
+        if (g_health[i].used && !strcmp(g_health[i].ip, ip)) {
+            if (g_health[i].open_until > kp_now_ms())
+                open = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_health_lock);
+    return open;
+}
+
+void kp_ipp_health_ok(const char *ip)
+{
+    if (!ip || !*ip)
+        return;
+    pthread_mutex_lock(&g_health_lock);
+    for (int i = 0; i < KP_HEALTH_SLOTS; i++) {
+        if (g_health[i].used && !strcmp(g_health[i].ip, ip)) {
+            memset(&g_health[i], 0, sizeof g_health[i]);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_health_lock);
+}
+
+void kp_ipp_health_fail(const char *ip)
+{
+    if (!ip || !*ip)
+        return;
+    pthread_mutex_lock(&g_health_lock);
+    int slot = -1;
+    for (int i = 0; i < KP_HEALTH_SLOTS; i++) {
+        if (g_health[i].used && !strcmp(g_health[i].ip, ip)) {
+            slot = i;
+            break;
+        }
+        if (slot < 0 && !g_health[i].used)
+            slot = i;
+    }
+    if (slot < 0)
+        slot = 0;
+    if (!g_health[slot].used) {
+        memset(&g_health[slot], 0, sizeof g_health[slot]);
+        g_health[slot].used = 1;
+        snprintf(g_health[slot].ip, sizeof g_health[slot].ip, "%s", ip);
+    }
+    g_health[slot].fails++;
+    g_health[slot].open_until =
+        kp_now_ms() + circuit_cooldown_ms(g_health[slot].fails);
+    pthread_mutex_unlock(&g_health_lock);
 }
 
 int kp_cap_cache_get(const char *id, kp_device_profile_t *out)
