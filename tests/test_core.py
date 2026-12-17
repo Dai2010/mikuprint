@@ -17,12 +17,15 @@ KPCLI = sys.argv[1] if len(sys.argv) > 1 else "build/kpcli"
 
 TEST_IPP_PORT = 16310
 TEST_RAW_PORT = 19100
+TEST_LPD_PORT = 19515
 
 
 def run(*args, timeout=30):
     env = os.environ.copy()
     env["KP_IPP_PORT"] = str(TEST_IPP_PORT)
     env["KP_RAW_PORT"] = str(TEST_RAW_PORT)
+    env["KP_LPD_PORT"] = str(TEST_LPD_PORT)
+    env["KP_LPD_QUEUE"] = "duerqxesz5090"
     return subprocess.run([KPCLI, *args], capture_output=True, text=True,
                           timeout=timeout, env=env)
 
@@ -316,7 +319,7 @@ def check_mdns_query():
     q = bytes.fromhex(lines[1])
     assert len(q) == int(lines[0][4:])
     qd = struct.unpack(">H", q[4:6])[0]
-    assert qd == 6, qd
+    assert qd == 7, qd
     off = 12
     names = []
     for _ in range(qd):
@@ -336,6 +339,7 @@ def check_mdns_query():
         assert qclass & 0x7fff == 1, qclass
     assert off == len(q), (off, len(q))
     assert "_ipp._tcp.local" in names and "_pdl-datastream._tcp.local" in names
+    assert "_printer._tcp.local" in names
 
 
 def check_plan():
@@ -369,6 +373,20 @@ def check_plan():
     r = run("plan", "9100", "none")
     assert r.returncode == 0 and "count=0" in r.stdout, r.stdout
     assert "设备未声明可用格式" in r.stdout, r.stdout
+
+    # LPD 515 排在 Raw 9100 之后，作为备用通道。
+    r = run("plan", "9100,lpd", "PCL5,PWG")
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = r.stdout.strip().splitlines()
+    assert lines[0] == "count=4", r.stdout
+    assert lines[1] == "1 PCL5 raw", r.stdout
+    assert lines[2] == "2 PWG raw", r.stdout
+    assert lines[3] == "3 PCL5 lpd", r.stdout
+    assert lines[4] == "4 PWG lpd", r.stdout
+
+    r = run("plan", "lpd", "PWG")
+    assert r.returncode == 0 and "count=1" in r.stdout, r.stdout
+    assert "1 PWG lpd" in r.stdout, r.stdout
 
 
 def check_raw_pdl_merge(tmp):
@@ -522,6 +540,168 @@ def check_ipp(tmp):
         srv.server_close()
 
 
+class LpdState:
+    queue = b""
+    control = b""
+    data = b""
+    reject_queue = False
+    drop_data_ack = False
+    connections = 0
+
+
+class LpdServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    block_on_close = False
+
+
+def _read_line(sock, buf):
+    while b"\n" not in buf:
+        d = sock.recv(4096)
+        if not d:
+            return None, buf
+        buf += d
+    line, rest = buf.split(b"\n", 1)
+    return line, rest
+
+
+def _read_exact(sock, buf, n):
+    while len(buf) < n:
+        d = sock.recv(4096)
+        if not d:
+            break
+        buf += d
+    return buf[:n], buf[n:]
+
+
+class LpdHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        LpdState.connections += 1
+        buf = b""
+        try:
+            line, buf = _read_line(self.request, buf)
+            if line is None or line[:1] != b"\x02":
+                return
+            LpdState.queue = line[1:]
+            if LpdState.reject_queue:
+                self.request.sendall(b"\x01")
+                return
+            self.request.sendall(b"\x00")
+
+            line, buf = _read_line(self.request, buf)
+            if line is None or line[:1] != b"\x02":
+                return
+            parts = line[1:].split(b" ", 1)
+            if len(parts) != 2 or not parts[0].isdigit():
+                return
+            n = int(parts[0])
+            self.request.sendall(b"\x00")
+            ctrl, buf = _read_exact(self.request, buf, n)
+            LpdState.control = ctrl
+            self.request.sendall(b"\x00")
+
+            line, buf = _read_line(self.request, buf)
+            if line is None or line[:1] != b"\x03":
+                return
+            parts = line[1:].split(b" ", 1)
+            if len(parts) != 2 or not parts[0].isdigit():
+                return
+            n = int(parts[0])
+            self.request.sendall(b"\x00")
+            data, buf = _read_exact(self.request, buf, n)
+            LpdState.data = data
+            if not LpdState.drop_data_ack:
+                self.request.sendall(b"\x00")
+        except OSError:
+            pass
+
+
+def check_lpd(tmp):
+    srv = LpdServer(("127.0.0.1", TEST_LPD_PORT), LpdHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        LpdState.queue = b""
+        LpdState.control = b""
+        LpdState.data = b""
+        LpdState.reject_queue = False
+        LpdState.drop_data_ack = False
+        LpdState.connections = 0
+
+        payload = b"HELLO-LPD-TEST\n"
+        p = os.path.join(tmp, "lpd.bin")
+        open(p, "wb").write(payload)
+        r = run("lpd-send", "127.0.0.1", "duerqxesz5090", p, timeout=20)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert LpdState.queue == b"duerqxesz5090", LpdState.queue
+        ctrl = LpdState.control.decode()
+        assert "Hmikuprint\n" in ctrl and "Pmikuprint\n" in ctrl, ctrl
+        assert "ldfA001mikuprint\n" in ctrl and "UdfA001mikuprint\n" in ctrl, ctrl
+        assert LpdState.data == payload, LpdState.data
+
+        LpdState.reject_queue = True
+        r = run("lpd-send", "127.0.0.1", "duerqxesz5090", p, timeout=20)
+        LpdState.reject_queue = False
+        assert r.returncode != 0
+        assert "队列被拒绝" in (r.stdout + r.stderr), r.stdout + r.stderr
+
+        LpdState.drop_data_ack = True
+        r = run("lpd-send", "127.0.0.1", "duerqxesz5090", p, timeout=20)
+        LpdState.drop_data_ack = False
+        assert r.returncode != 0
+        assert "没有回执" in (r.stdout + r.stderr), r.stdout + r.stderr
+
+        # 光栅路径的 LPD 备用通道：PWG 编码后按 LPD 队列投递。
+        LpdState.data = b""
+        r = run("testpage", "127.0.0.1", "pwg", "50", "lpd", timeout=30)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert LpdState.data[:4] == b"RaS2", LpdState.data[:16]
+        assert b"PwgRaster" in LpdState.data[:32], LpdState.data[:32]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+class HangState:
+    connections = 0
+
+
+class HangServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    block_on_close = False
+
+
+class HangHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        HangState.connections += 1
+        try:
+            self.request.settimeout(2)
+            self.request.recv(4096)
+            time.sleep(2.5)
+        except OSError:
+            pass
+
+
+def check_circuit():
+    srv = HangServer(("127.0.0.1", TEST_IPP_PORT), HangHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        HangState.connections = 0
+        r = run("circuit-probe", "127.0.0.1", "300", timeout=15)
+        assert r.returncode == 0, r.stdout + r.stderr
+        vals = dict(x.split("=") for x in r.stdout.strip().split())
+        assert int(vals["first"]) < 0 and int(vals["second"]) < 0, r.stdout
+        assert int(vals["first_ms"]) >= 200, r.stdout
+        assert int(vals["second_ms"]) < 150, r.stdout
+        assert HangState.connections == 1, (
+            f"circuit breaker did not skip second probe: {HangState.connections}")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def port_free(port):
     try:
         with socket.socket() as s:
@@ -540,8 +720,11 @@ def main():
         check_plan()
         if port_free(TEST_RAW_PORT):
             check_raw_pdl_merge(tmp)
+        if port_free(TEST_LPD_PORT):
+            check_lpd(tmp)
         if port_free(TEST_IPP_PORT):
             check_ipp(tmp)
+            check_circuit()
     print("test_core: OK")
 
 

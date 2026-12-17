@@ -86,6 +86,7 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
 
     snprintf(out->ip, sizeof out->ip, "%s", dev->ip);
     snprintf(out->mdns_pdl, sizeof out->mdns_pdl, "%s", dev->mdns_pdl);
+    snprintf(out->lpd_queue, sizeof out->lpd_queue, "%s", dev->lpd_queue);
     normalize_path(dev->mdns_rp, out->ipp_path, sizeof out->ipp_path);
     out->rp_source = dev->mdns_rp[0] ? KP_CAP_SRC_MDNS : KP_CAP_SRC_NONE;
 
@@ -123,12 +124,16 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
 
     out->open_ports = dev->open_ports;
     out->scan_protocols = dev->scan_protocols;
+    if (out->lpd_queue[0] && (dev->open_ports & KP_PORT_LPD_515))
+        out->usable_protocols |= KP_PORT_LPD_515;
     kp_cap_derive_flags(out);
 
     if (out->usable_protocols & KP_PORT_IPP_631)
         out->preferred_protocol = KP_PORT_IPP_631;
     else if (out->usable_protocols & KP_PORT_RAW_9100)
         out->preferred_protocol = KP_PORT_RAW_9100;
+    else if (out->usable_protocols & KP_PORT_LPD_515)
+        out->preferred_protocol = KP_PORT_LPD_515;
 
     if (!out->usable_protocols)
         snprintf(out->fail_reason, sizeof out->fail_reason, "设备没有可用的打印通道");
@@ -177,6 +182,13 @@ int kp_probe_address(const char *ip, int timeout_ms, kp_device_profile_t *out)
     if (fd >= 0) {
         close(fd);
         dev.open_ports |= KP_PORT_HTTP;
+    }
+    fd = kp_tcp_connect(ip, kp_lpd_port(), probe_ms);
+    if (fd >= 0) {
+        close(fd);
+        dev.open_ports |= KP_PORT_LPD_515;
+        if (kp_mdns_lpd_queue(ip, dev.lpd_queue, sizeof dev.lpd_queue, 1200) != 0)
+            dev.lpd_queue[0] = '\0';
     }
     if (!dev.open_ports)
         return -2;
@@ -235,6 +247,7 @@ const char *kp_protocol_name(uint8_t port_bit)
     switch (port_bit) {
     case KP_PORT_IPP_631:  return "IPP(631)";
     case KP_PORT_RAW_9100: return "Raw(9100)";
+    case KP_PORT_LPD_515:  return "LPD(515)";
     default:               return "none";
     }
 }

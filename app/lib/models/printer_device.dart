@@ -9,6 +9,7 @@ class PortMask {
   static const ipp631 = 1 << 0;
   static const raw9100 = 1 << 1;
   static const http = 1 << 2;
+  static const lpd515 = 1 << 3;
 }
 
 /// 阶段 1：局域网扫描结果，一个 IP 一条。
@@ -25,6 +26,7 @@ class DiscoveredDevice {
   final String mdnsNote;
   final String mdnsProduct;
   final String mdnsAdminurl;
+  final String lpdQueue;
 
   const DiscoveredDevice({
     required this.ip,
@@ -39,24 +41,27 @@ class DiscoveredDevice {
     this.mdnsNote = '',
     this.mdnsProduct = '',
     this.mdnsAdminurl = '',
+    this.lpdQueue = '',
   });
 
   /// 有扫描单元才在列表里挂「扫描」标记。
   bool get hasScanner => scanProtocols != 0;
 
-  /// 有 631 或 9100 才算能打印；只有 eSCL 的独立扫描仪不满足。
-  bool get hasPrinter => has631 || has9100;
+  /// 有 631 / 9100 / LPD 才算能打印；只有 eSCL 的独立扫描仪不满足。
+  bool get hasPrinter => has631 || has9100 || hasLpd;
 
   /// 扫不出名字就显示「未命名设备」。
   String get displayName => rawName.trim().isEmpty ? '未命名设备' : rawName.trim();
 
   bool get has631 => (openPorts & PortMask.ipp631) != 0;
   bool get has9100 => (openPorts & PortMask.raw9100) != 0;
+  bool get hasLpd => (openPorts & PortMask.lpd515) != 0;
 
   String get portLabel {
     final parts = <String>[];
     if (has631) parts.add('631');
     if (has9100) parts.add('9100');
+    if (hasLpd) parts.add('515');
     return parts.join(' · ');
   }
 }
@@ -75,6 +80,7 @@ class PrinterProfile {
   final String ippPath;
   final String failReason;
   final String mdnsPdl;
+  String lpdQueue;
   final DuplexCapability duplex;
   final ColorCapability color;
   final String status;
@@ -114,6 +120,7 @@ class PrinterProfile {
     this.ippPath = '',
     this.failReason = '',
     this.mdnsPdl = '',
+    this.lpdQueue = '',
     required this.duplex,
     required this.color,
     this.status = '',
@@ -144,7 +151,9 @@ class PrinterProfile {
   bool get hasScanner => scanProtocols != 0;
 
   bool get hasPrinter =>
-      (usableProtocols & (PortMask.ipp631 | PortMask.raw9100)) != 0;
+      (usableProtocols &
+              (PortMask.ipp631 | PortMask.raw9100 | PortMask.lpd515)) !=
+          0;
 
   /// IPP printer-state: 3 空闲 / 4 打印中 / 5 停止；休眠靠状态消息判断。
   String get runState {
@@ -165,11 +174,16 @@ class PrinterProfile {
     final parts = <String>[];
     if ((usableProtocols & PortMask.ipp631) != 0) parts.add('IPP 631');
     if ((usableProtocols & PortMask.raw9100) != 0) parts.add('Raw 9100');
+    if ((usableProtocols & PortMask.lpd515) != 0) parts.add('LPD 515');
     return parts.isEmpty ? '未知' : parts.join(' / ');
   }
 
-  String get preferredLabel =>
-      (preferredProtocol & PortMask.ipp631) != 0 ? 'IPP 631' : 'Raw 9100';
+  String get preferredLabel {
+    if ((preferredProtocol & PortMask.ipp631) != 0) return 'IPP 631';
+    if ((preferredProtocol & PortMask.raw9100) != 0) return 'Raw 9100';
+    if ((preferredProtocol & PortMask.lpd515) != 0) return 'LPD 515';
+    return 'Raw 9100';
+  }
 
   String get duplexLabel => switch (duplex) {
         DuplexCapability.supported => '支持双面',
@@ -210,6 +224,7 @@ Map<String, Object?> profileToJson(PrinterProfile p) => {
       'ippPath': p.ippPath,
       'failReason': p.failReason,
       'mdnsPdl': p.mdnsPdl,
+      'lpdQueue': p.lpdQueue,
       'duplex': p.duplex.index,
       'color': p.color.index,
       'scanProtocols': p.scanProtocols,
@@ -255,6 +270,7 @@ PrinterProfile profileFromJson(Map<String, Object?> j) {
     ippPath: (j['ippPath'] as String?) ?? '',
     failReason: (j['failReason'] as String?) ?? '',
     mdnsPdl: (j['mdnsPdl'] as String?) ?? '',
+    lpdQueue: (j['lpdQueue'] as String?) ?? '',
     duplex: DuplexCapability.values[asInt(j['duplex']).clamp(0, 2)],
     color: ColorCapability.values[asInt(j['color']).clamp(0, 2)],
     scanProtocols: asInt(j['scanProtocols']),

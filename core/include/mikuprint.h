@@ -22,7 +22,8 @@ enum {
     KP_PORT_NONE     = 0,
     KP_PORT_IPP_631  = 1 << 0,
     KP_PORT_RAW_9100 = 1 << 1,
-    KP_PORT_HTTP     = 1 << 2   /* 只为发现「只有扫描单元」的设备 */
+    KP_PORT_HTTP     = 1 << 2,  /* 只为发现「只有扫描单元」的设备 */
+    KP_PORT_LPD_515  = 1 << 3
 };
 
 enum {
@@ -83,6 +84,7 @@ typedef struct {
     char    mdns_note[128]; /* note= from mDNS TXT */
     char    mdns_product[128]; /* product= from mDNS TXT */
     char    mdns_adminurl[128]; /* adminurl= from mDNS TXT */
+    char    lpd_queue[128];    /* _printer._tcp rp= (LPD 515 queue) */
 } kp_discovered_device_t;
 
 /* Stage 2 output. */
@@ -139,6 +141,7 @@ typedef struct {
     uint8_t     rp_source;
     uint8_t     ipp_version_major;
     uint8_t     ipp_version_minor;
+    char        lpd_queue[128];
 } kp_device_profile_t;
 
 /* Merge a device-declared format mask into a profile with source precedence.
@@ -152,7 +155,7 @@ int  kp_cap_cache_get(const char *id, kp_device_profile_t *out);
 
 /* Pure planning layer for non-IPP transports (raw 9100, later LPD/WSD).
  * IPP 631 format selection and job flow belong to the embedded wprint engine. */
-enum { KP_TRANSPORT_IPP = 0, KP_TRANSPORT_RAW = 1 };
+enum { KP_TRANSPORT_IPP = 0, KP_TRANSPORT_RAW = 1, KP_TRANSPORT_LPD = 2 };
 
 typedef struct {
     uint32_t format;
@@ -266,6 +269,19 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
 int kp_print_document(const char *ip, const char *mime,
                       const uint8_t *data, size_t len,
                       int copies, int duplex, char *err, size_t errsz);
+
+/* LPD 515（RFC 1179）最小可靠子集：队列 → 控制文件 → 数据文件。 */
+int kp_lpd_port(void);
+int kp_lpd_send_file(const char *ip, const char *queue,
+                     const uint8_t *data, size_t len, int timeout_ms,
+                     char *err, size_t errsz);
+void kp_lpd_register(const char *ip, const char *queue);
+int kp_mdns_lpd_queue(const char *ip, char *queue, size_t n, int listen_ms);
+
+/* 631 健康熔断：失败后在冷却期内跳过 IPP，成功一次即清零。 */
+void kp_ipp_health_ok(const char *ip);
+void kp_ipp_health_fail(const char *ip);
+int  kp_ipp_circuit_open(const char *ip);
 
 /* ---- PDF 渲染（内嵌 MuPDF）---- */
 

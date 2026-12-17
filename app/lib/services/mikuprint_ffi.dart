@@ -39,6 +39,8 @@ base class _DiscoveredDevice extends Struct {
   external Array<Uint8> mdnsProduct;
   @Array(128)
   external Array<Uint8> mdnsAdminurl;
+  @Array(128)
+  external Array<Uint8> lpdQueue;
 }
 
 base class _DeviceProfile extends Struct {
@@ -144,6 +146,8 @@ base class _DeviceProfile extends Struct {
   external int ippVersionMajor;
   @Uint8()
   external int ippVersionMinor;
+  @Array(128)
+  external Array<Uint8> lpdQueue;
 }
 
 typedef _ScanNative = Int32 Function(
@@ -229,6 +233,11 @@ typedef _LogOnDart = int Function(Pointer<Utf8>);
 typedef _LogOffNative = Void Function();
 typedef _LogOffDart = void Function();
 
+typedef _LpdRegNative = Void Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _LpdRegDart = void Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _MdnsLpdNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Int32, Int32);
+typedef _MdnsLpdDart = int Function(Pointer<Utf8>, Pointer<Utf8>, int, int);
+
 typedef ScanBeginResult = ({String job, String error});
 typedef ScanPageResult = ({int rc, String path, String error});
 
@@ -248,6 +257,8 @@ class MikuPrintCore {
   late final _SubnetDart _subnet;
   late final _LogOnDart _logOn;
   late final _LogOffDart _logOff;
+  late final _LpdRegDart _lpdReg;
+  late final _MdnsLpdDart _mdnsLpd;
 
   MikuPrintCore._(this._lib) {
     _scan = _lib.lookupFunction<_ScanNative, _ScanDart>('kp_scan_lan');
@@ -264,6 +275,8 @@ class MikuPrintCore {
     _subnet = _lib.lookupFunction<_SubnetNative, _SubnetDart>('kp_local_subnet');
     _logOn = _lib.lookupFunction<_LogOnNative, _LogOnDart>('kp_log_enable');
     _logOff = _lib.lookupFunction<_LogOffNative, _LogOffDart>('kp_log_disable');
+    _lpdReg = _lib.lookupFunction<_LpdRegNative, _LpdRegDart>('kp_lpd_register');
+    _mdnsLpd = _lib.lookupFunction<_MdnsLpdNative, _MdnsLpdDart>('kp_mdns_lpd_queue');
   }
 
   /// 先按平台找随包 .so，再退回系统路径。
@@ -364,6 +377,7 @@ class MikuPrintCore {
       mdnsNote: _str(d.mdnsNote, 128),
       mdnsProduct: _str(d.mdnsProduct, 128),
       mdnsAdminurl: _str(d.mdnsAdminurl, 128),
+      lpdQueue: _str(d.lpdQueue, 128),
     );
   }
 
@@ -408,6 +422,7 @@ class MikuPrintCore {
       ippPath: _str(r.ippPath, 128),
       failReason: _str(r.failReason, 192),
       mdnsPdl: _str(r.mdnsPdl, 256),
+      lpdQueue: _str(r.lpdQueue, 128),
       duplex: DuplexCapability.values[r.duplex.clamp(0, 2)],
       color: ColorCapability.values[r.color.clamp(0, 2)],
       status: _str(r.status, 192),
@@ -435,6 +450,47 @@ class MikuPrintCore {
     );
   }
 
+  /// 把已知的 LPD 队列名登记到 core 的能力缓存，供打印时回退使用。
+  void registerLpdQueueSync(String ip, String queue) {
+    if (ip.isEmpty || queue.isEmpty) return;
+    final ipn = ip.toNativeUtf8();
+    final qn = queue.toNativeUtf8();
+    try {
+      _lpdReg(ipn, qn);
+    } finally {
+      calloc.free(ipn);
+      calloc.free(qn);
+    }
+  }
+
+  static void registerLpdQueue(String ip, String queue) {
+    if (queue.isEmpty) return;
+    try {
+      tryLoad()?.registerLpdQueueSync(ip, queue);
+    } catch (_) {}
+  }
+
+  /// 通过 mDNS `_printer._tcp` 的 rp= 找这台 IP 的 LPD 队列名。
+  String lpdQueueSync(String ip, {int listenMs = 1200}) {
+    final ipn = ip.toNativeUtf8();
+    final q = calloc<Uint8>(128);
+    try {
+      final rc = _mdnsLpd(ipn, q.cast<Utf8>(), 128, listenMs);
+      return rc == 0 ? _strAt(q, 128) : '';
+    } finally {
+      calloc.free(ipn);
+      calloc.free(q);
+    }
+  }
+
+  static Future<String> lpdQueueInBackground(String ip, {int listenMs = 1200}) {
+    return Isolate.run(() {
+      final core = MikuPrintCore.tryLoad();
+      if (core == null) return '';
+      return core.lpdQueueSync(ip, listenMs: listenMs);
+    });
+  }
+
   /// 本机网段，拿不到时空串。
   static Future<String> subnetInBackground() {
     return Isolate.run(() {
@@ -456,6 +512,7 @@ class MikuPrintCore {
       _writeStr(d.ref.mdnsNote, 128, dev.mdnsNote);
       _writeStr(d.ref.mdnsProduct, 128, dev.mdnsProduct);
       _writeStr(d.ref.mdnsAdminurl, 128, dev.mdnsAdminurl);
+      _writeStr(d.ref.lpdQueue, 128, dev.lpdQueue);
       d.ref.openPorts = dev.openPorts;
       d.ref.scanProtocols = dev.scanProtocols;
 
@@ -983,6 +1040,7 @@ Map<String, Object?> _deviceToMap(_DiscoveredDevice d) => {
       'mdnsNote': MikuPrintCore._str(d.mdnsNote, 128),
       'mdnsProduct': MikuPrintCore._str(d.mdnsProduct, 128),
       'mdnsAdminurl': MikuPrintCore._str(d.mdnsAdminurl, 128),
+      'lpdQueue': MikuPrintCore._str(d.lpdQueue, 128),
     };
 
 DiscoveredDevice _deviceFromMap(Map<Object?, Object?> m) {
@@ -1001,6 +1059,7 @@ DiscoveredDevice _deviceFromMap(Map<Object?, Object?> m) {
     mdnsNote: asStr(m['mdnsNote']),
     mdnsProduct: asStr(m['mdnsProduct']),
     mdnsAdminurl: asStr(m['mdnsAdminurl']),
+    lpdQueue: asStr(m['lpdQueue']),
   );
 }
 

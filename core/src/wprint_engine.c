@@ -50,6 +50,8 @@ int kp_wprint_probe_caps(const char *ip, const char *path, int timeout_ms,
         return -1;
     if (kp_wprint_engine_init() != 0)
         return -1;
+    if (kp_ipp_circuit_open(ip))
+        return -1;
     if (!path || !*path)
         path = "/ipp/print";
 
@@ -63,8 +65,11 @@ int kp_wprint_probe_caps(const char *ip, const char *path, int timeout_ms,
     ci.requesting_user_name = "mikuprint";
 
     memset(out, 0, sizeof *out);
-    if (wprintGetCapabilities(&ci, out) != OK)
+    if (wprintGetCapabilities(&ci, out) != OK) {
+        kp_ipp_health_fail(ip);
         return -1;
+    }
+    kp_ipp_health_ok(ip);
     if (out->ippVersionMajor == 0) {
         out->ippVersionMajor = 1;
         out->ippVersionMinor = 1;
@@ -143,8 +148,13 @@ int kp_wprint_print_file(const char *ip, const printer_capabilities_t *caps_in,
         set_error(err, errsz, "wprint 引擎初始化失败");
         return -1;
     }
+    if (kp_ipp_circuit_open(ip)) {
+        set_error(err, errsz, "无法连接 631（IP 服务暂不可用）");
+        return -1;
+    }
     int probe_fd = kp_tcp_connect(ip, kp_ipp_port(), 1500);
     if (probe_fd < 0) {
+        kp_ipp_health_fail(ip);
         set_error(err, errsz, "无法连接 631");
         return -1;
     }
@@ -221,6 +231,7 @@ int kp_wprint_print_file(const char *ip, const printer_capabilities_t *caps_in,
             return -1;
         }
         if (e == ENOENT) {
+            kp_ipp_health_fail(ip);
             set_error(err, errsz, "无法连接 631");
             return -1;
         }
@@ -255,30 +266,40 @@ int kp_wprint_print_file(const char *ip, const printer_capabilities_t *caps_in,
     if (http_status_out) *http_status_out = http_st;
 
     if (!finished) {
+        kp_ipp_health_fail(ip);
         set_error(err, errsz, "打印超时");
         return -3;
     }
-    if (ipp_st == 0 && got_response)
+    if (ipp_st == 0 && got_response) {
+        kp_ipp_health_ok(ip);
         return 0;
-    if (job_result == OK && ipp_st < 0 && http_st < 400 && got_response)
+    }
+    if (job_result == OK && ipp_st < 0 && http_st < 400 && got_response) {
+        kp_ipp_health_ok(ip);
         return 0;
+    }
 
     if (http_st >= 400) {
+        kp_ipp_health_ok(ip);
         set_error(err, errsz, "HTTP %d", http_st);
         return -1;
     }
     if (ipp_st == 0x0411 || ipp_st == 0x040A || ipp_st == 0x0405) {
+        kp_ipp_health_ok(ip);
         set_error(err, errsz, "设备不接受 %s", mime);
         return -1;
     }
     if (ipp_st == 0x0507) {
+        kp_ipp_health_ok(ip);
         set_error(err, errsz, "设备忙，稍后重试");
         return -1;
     }
     if (ipp_st > 0 && got_response) {
+        kp_ipp_health_ok(ip);
         set_error(err, errsz, "设备拒绝任务 (0x%04x)", ipp_st);
         return -1;
     }
+    kp_ipp_health_fail(ip);
     if (data_started) {
         set_error(err, errsz, "631 已发出，没有回执");
         return -2;
