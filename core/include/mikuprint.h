@@ -264,11 +264,42 @@ int kp_print_rgba(const char *ip, uint8_t protocol, uint32_t formats,
                   int copies, int duplex, int color,
                   char *err, size_t errsz);
 
+/* Scaling mode for printing. */
+enum {
+    KP_SCALE_FIT    = 0,  /* 等比适应纸张（默认，完整显示不裁切） */
+    KP_SCALE_ACTUAL = 1,  /* 按原始物理尺寸 1:1 居中 */
+    KP_SCALE_FILL   = 2   /* 等比铺满整页 */
+};
+
+/* Extended single-page RGBA print with explicit IPP media name (e.g.
+ * "iso_a4_210x297mm", NULL to infer), scale_mode (KP_SCALE_*), and borderless. */
+int kp_print_rgba_ex(const char *ip, uint8_t protocol, uint32_t formats,
+                     const uint8_t *rgba, int width, int height, int dpi,
+                     int copies, int duplex, int color,
+                     const char *media, int scale_mode, int borderless,
+                     char *err, size_t errsz);
+
+/* Multi-page RGBA print in a single job so hardware auto-duplex flips sheets
+ * properly. All pages share width x height x dpi. */
+int kp_print_pages_ex(const char *ip, uint8_t protocol, uint32_t formats,
+                      const uint8_t *const *pages, int page_count,
+                      int width, int height, int dpi,
+                      int copies, int duplex, int color,
+                      const char *media, int scale_mode, int borderless,
+                      char *err, size_t errsz);
+
 /* Original file passthrough: PDF 之类设备自己会解析的文档，不做光栅化。
  * mime 用设备 document-format-supported 里声明的那一项。 */
 int kp_print_document(const char *ip, const char *mime,
                       const uint8_t *data, size_t len,
                       int copies, int duplex, char *err, size_t errsz);
+
+/* Extended passthrough with explicit IPP media name, scale_mode, and borderless. */
+int kp_print_document_ex(const char *ip, const char *mime,
+                         const uint8_t *data, size_t len,
+                         int copies, int duplex,
+                         const char *media, int scale_mode, int borderless,
+                         char *err, size_t errsz);
 
 /* LPD 515（RFC 1179）最小可靠子集：队列 → 控制文件 → 数据文件。 */
 int kp_lpd_port(void);

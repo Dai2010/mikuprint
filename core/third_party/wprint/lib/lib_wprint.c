@@ -1810,16 +1810,18 @@ status_t wprintGetFinalJobParams(wprint_job_params_t *job_params,
         job_params->print_quality = IPP_QUALITY_HIGH;
     }
 
-    // confirm that the media size is supported
-    for (i = 0; i < printer_cap->numSupportedMediaSizes; i++) {
-        if (job_params->media_size == printer_cap->supportedMediaSizes[i]) {
-            break;
+    // confirm that the media size is supported (skip fallback when printer declared none)
+    if (printer_cap->numSupportedMediaSizes > 0) {
+        for (i = 0; i < printer_cap->numSupportedMediaSizes; i++) {
+            if (job_params->media_size == printer_cap->supportedMediaSizes[i]) {
+                break;
+            }
         }
-    }
 
-    if (i >= printer_cap->numSupportedMediaSizes) {
-        job_params->media_size = ISO_A4;
-        job_params->media_tray = TRAY_SRC_AUTO_SELECT;
+        if (i >= printer_cap->numSupportedMediaSizes) {
+            job_params->media_size = ISO_A4;
+            job_params->media_tray = TRAY_SRC_AUTO_SELECT;
+        }
     }
 
     // check that we support the media tray

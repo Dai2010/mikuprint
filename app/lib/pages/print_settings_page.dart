@@ -34,6 +34,8 @@ class _PrintSettingsPageState extends State<PrintSettingsPage> {
 
   bool get _supportsColor => widget.printer.color == ColorCapability.color;
 
+  bool get _supportsBorderless => widget.printer.borderless;
+
   void _update(PrintOptions o) {
     HapticFeedback.selectionClick();
     setState(() => _opts = o);
@@ -44,8 +46,10 @@ class _PrintSettingsPageState extends State<PrintSettingsPage> {
 
   Widget _label(String s) => Padding(
         padding: const EdgeInsets.only(bottom: 8),
-        child:
-            Text(s, style: const TextStyle(fontSize: 13, color: MikuColors.textSecondary)),
+        child: Text(
+          s,
+          style: const TextStyle(fontSize: 13, color: MikuColors.textSecondary),
+        ),
       );
 
   @override
@@ -81,6 +85,40 @@ class _PrintSettingsPageState extends State<PrintSettingsPage> {
               }).toList(),
             ),
             const SizedBox(height: 18),
+            _label('缩放'),
+            SegmentedButton<ScaleMode>(
+              segments: const [
+                ButtonSegment(value: ScaleMode.fit, label: Text('适应纸张')),
+                ButtonSegment(value: ScaleMode.actual, label: Text('实际大小')),
+                ButtonSegment(value: ScaleMode.fill, label: Text('铺满整页')),
+              ],
+              selected: {_opts.scaleMode},
+              onSelectionChanged: (s) =>
+                  _update(_opts.copyWith(scaleMode: s.first)),
+            ),
+            const SizedBox(height: 18),
+            _label('边距'),
+            SegmentedButton<MarginMode>(
+              segments: [
+                const ButtonSegment(
+                  value: MarginMode.standard,
+                  label: Text('标准边距'),
+                ),
+                ButtonSegment(
+                  value: MarginMode.borderless,
+                  label: const Text('无边距'),
+                  enabled: _supportsBorderless,
+                ),
+              ],
+              selected: {
+                !_supportsBorderless && _opts.marginMode == MarginMode.borderless
+                    ? MarginMode.standard
+                    : _opts.marginMode
+              },
+              onSelectionChanged: (s) =>
+                  _update(_opts.copyWith(marginMode: s.first)),
+            ),
+            const SizedBox(height: 18),
             _label('色彩'),
             SegmentedButton<ColorMode>(
               segments: [
@@ -104,11 +142,13 @@ class _PrintSettingsPageState extends State<PrintSettingsPage> {
                       : null,
                   icon: const Icon(Icons.remove_circle_outline),
                 ),
-                Text('${_opts.copies} 份',
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontFeatures: MikuText.tabular,
-                    )),
+                Text(
+                  '${_opts.copies} 份',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontFeatures: MikuText.tabular,
+                  ),
+                ),
                 IconButton(
                   onPressed: _opts.copies < 99
                       ? () => _update(_opts.copyWith(copies: _opts.copies + 1))
@@ -142,10 +182,16 @@ class _PrintSettingsPageState extends State<PrintSettingsPage> {
               segments: _supportsDuplex
                   ? const [
                       ButtonSegment(value: SidesMode.simplex, label: Text('单面')),
-                      ButtonSegment(value: SidesMode.autoDuplex, label: Text('自动双面')),
+                      ButtonSegment(
+                        value: SidesMode.autoDuplex,
+                        label: Text('自动双面'),
+                      ),
                     ]
                   : [
-                      const ButtonSegment(value: SidesMode.simplex, label: Text('单面')),
+                      const ButtonSegment(
+                        value: SidesMode.simplex,
+                        label: Text('单面'),
+                      ),
                       ButtonSegment(
                         value: SidesMode.manualDuplex,
                         label: const Text('手动双面'),
@@ -163,7 +209,8 @@ class _PrintSettingsPageState extends State<PrintSettingsPage> {
               const SizedBox(height: 10),
               Text(
                 _manualHint(),
-                style: const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
+                style:
+                    const TextStyle(fontSize: 12, color: MikuColors.textSecondary),
               ),
             ],
           ],

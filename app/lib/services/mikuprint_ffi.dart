@@ -188,6 +188,39 @@ typedef _DocNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>
     IntPtr, Int32, Int32, Pointer<Utf8>, Int32);
 typedef _DocDart = int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>,
     int, int, int, Pointer<Utf8>, int);
+
+typedef _PrintExNative = Int32 Function(
+    Pointer<Utf8>, Uint8, Uint32, Pointer<Uint8>,
+    Int32, Int32, Int32, Int32, Int32, Int32,
+    Pointer<Utf8>, Int32, Int32,
+    Pointer<Utf8>, IntPtr);
+typedef _PrintExDart = int Function(
+    Pointer<Utf8>, int, int, Pointer<Uint8>,
+    int, int, int, int, int, int,
+    Pointer<Utf8>, int, int,
+    Pointer<Utf8>, int);
+
+typedef _PrintPagesExNative = Int32 Function(
+    Pointer<Utf8>, Uint8, Uint32, Pointer<Pointer<Uint8>>, Int32,
+    Int32, Int32, Int32, Int32, Int32, Int32,
+    Pointer<Utf8>, Int32, Int32,
+    Pointer<Utf8>, IntPtr);
+typedef _PrintPagesExDart = int Function(
+    Pointer<Utf8>, int, int, Pointer<Pointer<Uint8>>, int,
+    int, int, int, int, int, int,
+    Pointer<Utf8>, int, int,
+    Pointer<Utf8>, int);
+
+typedef _DocExNative = Int32 Function(
+    Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, IntPtr,
+    Int32, Int32,
+    Pointer<Utf8>, Int32, Int32,
+    Pointer<Utf8>, IntPtr);
+typedef _DocExDart = int Function(
+    Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, int,
+    int, int,
+    Pointer<Utf8>, int, int,
+    Pointer<Utf8>, int);
 typedef _SetenvNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Int32);
 typedef _SetenvDart = int Function(Pointer<Utf8>, Pointer<Utf8>, int);
 
@@ -252,7 +285,10 @@ class MikuPrintCore {
   late final _IppDart _probeIpp;
   late final _RawDart _probeRaw;
   late final _PrintDart _print;
+  late final _PrintExDart _printEx;
+  late final _PrintPagesExDart _printPagesEx;
   late final _DocDart _printDoc;
+  late final _DocExDart _printDocEx;
   late final _CapsDart _caps;
   late final _BeginDart _scanBegin;
   late final _NextDart _scanNext;
@@ -270,7 +306,10 @@ class MikuPrintCore {
     _probeIpp = _lib.lookupFunction<_IppNative, _IppDart>('kp_probe_ipp');
     _probeRaw = _lib.lookupFunction<_RawNative, _RawDart>('kp_probe_raw');
     _print = _lib.lookupFunction<_PrintNative, _PrintDart>('kp_print_rgba');
+    _printEx = _lib.lookupFunction<_PrintExNative, _PrintExDart>('kp_print_rgba_ex');
+    _printPagesEx = _lib.lookupFunction<_PrintPagesExNative, _PrintPagesExDart>('kp_print_pages_ex');
     _printDoc = _lib.lookupFunction<_DocNative, _DocDart>('kp_print_document');
+    _printDocEx = _lib.lookupFunction<_DocExNative, _DocExDart>('kp_print_document_ex');
     _caps = _lib.lookupFunction<_CapsNative, _CapsDart>('kp_scanner_capabilities');
     _scanBegin = _lib.lookupFunction<_BeginNative, _BeginDart>('kp_scan_begin');
     _scanNext = _lib.lookupFunction<_NextNative, _NextDart>('kp_scan_next');
@@ -649,26 +688,30 @@ class MikuPrintCore {
     int copies = 1,
     int duplex = 0,
     bool color = false,
+    String? media,
+    int scaleMode = 0,
+    bool borderless = false,
   }) {
-    final ipn = ip.toNativeUtf8();
     final buf = calloc<Uint8>(rgba.length);
-    final err = calloc<Uint8>(256);
     try {
       buf.asTypedList(rgba.length).setAll(0, rgba);
-      final rc = _print(ipn, protocol, formats, buf, width, height, dpi,
-          copies, duplex, color ? 1 : 0, err.cast<Utf8>(), 256);
-      if (rc == 0) return null;
-      final bytes = <int>[];
-      for (var i = 0; i < 255; i++) {
-        final c = err[i];
-        if (c == 0) break;
-        bytes.add(c);
-      }
-      return bytes.isEmpty ? '发送失败' : utf8.decode(bytes, allowMalformed: true);
+      return printRgbaAt(
+        buf.address,
+        ip: ip,
+        protocol: protocol,
+        formats: formats,
+        width: width,
+        height: height,
+        dpi: dpi,
+        copies: copies,
+        duplex: duplex,
+        color: color,
+        media: media,
+        scaleMode: scaleMode,
+        borderless: borderless,
+      );
     } finally {
-      calloc.free(ipn);
       calloc.free(buf);
-      calloc.free(err);
     }
   }
 
@@ -687,6 +730,9 @@ class MikuPrintCore {
     int copies = 1,
     int duplex = 0,
     bool color = false,
+    String? media,
+    int scaleMode = 0,
+    bool borderless = false,
   }) async {
     final buf = calloc<Uint8>(rgba.length);
     try {
@@ -706,10 +752,64 @@ class MikuPrintCore {
           copies: copies,
           duplex: duplex,
           color: color,
+          media: media,
+          scaleMode: scaleMode,
+          borderless: borderless,
         );
       });
     } finally {
       calloc.free(buf);
+    }
+  }
+
+  /// 多页打包成单次打印作业（供自动双面等场景使用，让打印机在同一作业内翻面）。
+  static Future<String?> printPagesInBackground({
+    required String ip,
+    required int protocol,
+    required int formats,
+    required List<Uint8List> pages,
+    required int width,
+    required int height,
+    int dpi = 600,
+    int copies = 1,
+    int duplex = 0,
+    bool color = false,
+    String? media,
+    int scaleMode = 0,
+    bool borderless = false,
+  }) async {
+    if (pages.isEmpty) return '没有可发送的页面';
+    final bufs = <Pointer<Uint8>>[];
+    try {
+      for (final page in pages) {
+        final buf = calloc<Uint8>(page.length);
+        buf.asTypedList(page.length).setAll(0, page);
+        bufs.add(buf);
+      }
+      final addrs = [for (final b in bufs) b.address];
+      return await Isolate.run(() {
+        final core = MikuPrintCore.tryLoad();
+        if (core == null) return '打印组件加载失败';
+        return core.printPagesAt(
+          addrs,
+          ip: ip,
+          protocol: protocol,
+          formats: formats,
+          width: width,
+          height: height,
+          dpi: dpi,
+          copies: copies,
+          duplex: duplex,
+          color: color,
+          media: media,
+          scaleMode: scaleMode,
+          borderless: borderless,
+        );
+      });
+    } finally {
+      for (final b in bufs) {
+        calloc.free(b);
+      }
     }
   }
 
@@ -725,17 +825,91 @@ class MikuPrintCore {
     int copies = 1,
     int duplex = 0,
     bool color = false,
+    String? media,
+    int scaleMode = 0,
+    bool borderless = false,
   }) {
     final ipn = ip.toNativeUtf8();
+    final median = (media != null && media.isNotEmpty) ? media.toNativeUtf8() : nullptr;
     final err = calloc<Uint8>(256);
     try {
-      final rc = _print(ipn, protocol, formats, Pointer<Uint8>.fromAddress(addr),
-          width, height, dpi, copies, duplex, color ? 1 : 0, err.cast<Utf8>(), 256);
+      final rc = _printEx(
+        ipn,
+        protocol,
+        formats,
+        Pointer<Uint8>.fromAddress(addr),
+        width,
+        height,
+        dpi,
+        copies,
+        duplex,
+        color ? 1 : 0,
+        median,
+        scaleMode,
+        borderless ? 1 : 0,
+        err.cast<Utf8>(),
+        256,
+      );
       if (rc == 0) return null;
       final msg = _strAt(err, 256);
       return msg.isEmpty ? '发送失败' : msg;
     } finally {
       calloc.free(ipn);
+      if (median != nullptr) calloc.free(median);
+      calloc.free(err);
+    }
+  }
+
+  /// 从调用方已分配好的多页 RGBA 缓冲列表发一次多页作业；不释放 addrs。
+  String? printPagesAt(
+    List<int> addrs, {
+    required String ip,
+    required int protocol,
+    required int formats,
+    required int width,
+    required int height,
+    int dpi = 600,
+    int copies = 1,
+    int duplex = 0,
+    bool color = false,
+    String? media,
+    int scaleMode = 0,
+    bool borderless = false,
+  }) {
+    if (addrs.isEmpty) return '没有可发送的页面';
+    final ipn = ip.toNativeUtf8();
+    final median = (media != null && media.isNotEmpty) ? media.toNativeUtf8() : nullptr;
+    final ptrs = calloc<Pointer<Uint8>>(addrs.length);
+    final err = calloc<Uint8>(256);
+    try {
+      for (var i = 0; i < addrs.length; i++) {
+        ptrs[i] = Pointer<Uint8>.fromAddress(addrs[i]);
+      }
+      final rc = _printPagesEx(
+        ipn,
+        protocol,
+        formats,
+        ptrs,
+        addrs.length,
+        width,
+        height,
+        dpi,
+        copies,
+        duplex,
+        color ? 1 : 0,
+        median,
+        scaleMode,
+        borderless ? 1 : 0,
+        err.cast<Utf8>(),
+        256,
+      );
+      if (rc == 0) return null;
+      final msg = _strAt(err, 256);
+      return msg.isEmpty ? '发送失败' : msg;
+    } finally {
+      calloc.free(ipn);
+      if (median != nullptr) calloc.free(median);
+      calloc.free(ptrs);
       calloc.free(err);
     }
   }
@@ -748,23 +922,26 @@ class MikuPrintCore {
     required Uint8List data,
     int copies = 1,
     int duplex = 0,
+    String? media,
+    int scaleMode = 0,
+    bool borderless = false,
   }) {
-    final ipn = ip.toNativeUtf8();
-    final mimen = mime.toNativeUtf8();
     final buf = calloc<Uint8>(data.length);
-    final err = calloc<Uint8>(256);
     try {
       buf.asTypedList(data.length).setAll(0, data);
-      final rc =
-          _printDoc(ipn, mimen, buf, data.length, copies, duplex, err.cast<Utf8>(), 256);
-      if (rc == 0) return null;
-      final msg = _strAt(err, 256);
-      return msg.isEmpty ? '发送失败' : msg;
+      return printDocumentAt(
+        buf.address,
+        data.length,
+        ip: ip,
+        mime: mime,
+        copies: copies,
+        duplex: duplex,
+        media: media,
+        scaleMode: scaleMode,
+        borderless: borderless,
+      );
     } finally {
-      calloc.free(ipn);
-      calloc.free(mimen);
       calloc.free(buf);
-      calloc.free(err);
     }
   }
 
@@ -774,6 +951,9 @@ class MikuPrintCore {
     required Uint8List data,
     int copies = 1,
     int duplex = 0,
+    String? media,
+    int scaleMode = 0,
+    bool borderless = false,
   }) async {
     final buf = calloc<Uint8>(data.length);
     try {
@@ -789,6 +969,9 @@ class MikuPrintCore {
           mime: mime,
           copies: copies,
           duplex: duplex,
+          media: media,
+          scaleMode: scaleMode,
+          borderless: borderless,
         );
       });
     } finally {
@@ -804,19 +987,35 @@ class MikuPrintCore {
     required String mime,
     int copies = 1,
     int duplex = 0,
+    String? media,
+    int scaleMode = 0,
+    bool borderless = false,
   }) {
     final ipn = ip.toNativeUtf8();
     final mimen = mime.toNativeUtf8();
+    final median = (media != null && media.isNotEmpty) ? media.toNativeUtf8() : nullptr;
     final err = calloc<Uint8>(256);
     try {
-      final rc = _printDoc(ipn, mimen, Pointer<Uint8>.fromAddress(addr), len,
-          copies, duplex, err.cast<Utf8>(), 256);
+      final rc = _printDocEx(
+        ipn,
+        mimen,
+        Pointer<Uint8>.fromAddress(addr),
+        len,
+        copies,
+        duplex,
+        median,
+        scaleMode,
+        borderless ? 1 : 0,
+        err.cast<Utf8>(),
+        256,
+      );
       if (rc == 0) return null;
       final msg = _strAt(err, 256);
       return msg.isEmpty ? '发送失败' : msg;
     } finally {
       calloc.free(ipn);
       calloc.free(mimen);
+      if (median != nullptr) calloc.free(median);
       calloc.free(err);
     }
   }

@@ -131,18 +131,20 @@ static void set_error(char *err, size_t n, const char *fmt, ...)
     va_end(ap);
 }
 
-int kp_wprint_print_file(const char *ip, const printer_capabilities_t *caps_in,
-                         const char *mime, const char *filepath, int pdf_dir_mode,
-                         int width, int height, int dpi,
-                         int duplex, int color,
-                         int *ipp_status_out, int *http_status_out,
-                         char *err, size_t errsz)
+int kp_wprint_print_files(const char *ip, const printer_capabilities_t *caps_in,
+                          const char *mime, const char *const *filepaths,
+                          int file_count, int pdf_dir_mode,
+                          int width, int height, int dpi,
+                          int duplex, int color,
+                          const char *media, int scale_mode, int borderless,
+                          int *ipp_status_out, int *http_status_out,
+                          char *err, size_t errsz)
 {
     if (err && errsz)
         err[0] = '\0';
     if (ipp_status_out) *ipp_status_out = -1;
     if (http_status_out) *http_status_out = -1;
-    if (!ip || !caps_in || !mime || !filepath)
+    if (!ip || !caps_in || !mime || !filepaths || file_count <= 0 || !filepaths[0])
         return -1;
     if (kp_wprint_engine_init() != 0) {
         set_error(err, errsz, "wprint 引擎初始化失败");
@@ -179,25 +181,71 @@ int kp_wprint_print_file(const char *ip, const printer_capabilities_t *caps_in,
     jp.num_copies = 1;
     jp.duplex = duplex ? DUPLEX_MODE_BOOK : DUPLEX_MODE_NONE;
     jp.color_space = color ? COLOR_SPACE_COLOR : COLOR_SPACE_MONO;
-    if (width > 0 && height > 0 && dpi > 0) {
-        jp.media_size = kp_wprint_media_for_pixels(width, height, dpi);
+    jp.borderless = (borderless && caps.borderless && !duplex) ? true : false;
+
+    /* 优先使用调用方明确传入的 IPP 纸型名，其次按光栅像素反推，最后用设备默认/A4。 */
+    media_size_t ms;
+    int has_media = 0;
+    if (media && *media && ipp_find_media_size(media, &ms) >= 0) {
+        jp.media_size = ms;
+        has_media = 1;
+    }
+
+    int is_raster = (width > 0 && height > 0 && dpi > 0);
+    if (is_raster) {
+        if (!has_media)
+            jp.media_size = kp_wprint_media_for_pixels(width, height, dpi);
         jp.source_width = (float)width / (float)dpi;
         jp.source_height = (float)height / (float)dpi;
         if (caps.numSupportedResolutions == 0) {
             caps.supportedResolutions[0] = dpi;
             caps.numSupportedResolutions = 1;
         }
+        /* 上层已完成纸面排版（含缩放/边距/拼版），这里必须开启 AUTO_FIT + PORTRAIT，
+         * 保证当打印机只支持 600 dpi 而源图是 300 dpi（或可打印区有边距差异）时，
+         * wprint_image.c 按纸张物理尺寸等比缩放并居中，而不是 1:1 像素贴左上角或硬裁。 */
+        jp.render_flags = RENDER_FLAG_AUTO_FIT |
+                          RENDER_FLAG_PORTRAIT_MODE |
+                          RENDER_FLAG_CENTER_HORIZONTAL |
+                          RENDER_FLAG_CENTER_VERTICAL;
     } else {
-        media_size_t ms;
-        if (caps.mediaDefault[0] && ipp_find_media_size(caps.mediaDefault, &ms) >= 0)
-            jp.media_size = ms;
-        else
-            jp.media_size = ISO_A4;
+        if (!has_media) {
+            if (caps.mediaDefault[0] && ipp_find_media_size(caps.mediaDefault, &ms) >= 0)
+                jp.media_size = ms;
+            else
+                jp.media_size = ISO_A4;
+        }
+        if (scale_mode == KP_SCALE_ACTUAL) {
+            if (caps.ippVersionMajor >= 2)
+                snprintf(jp.print_scaling, sizeof jp.print_scaling, "none");
+        } else if (scale_mode == KP_SCALE_FILL) {
+            jp.render_flags = RENDER_FLAG_AUTO_SCALE |
+                              RENDER_FLAG_CENTER_HORIZONTAL |
+                              RENDER_FLAG_CENTER_VERTICAL;
+            if (caps.ippVersionMajor >= 2)
+                snprintf(jp.print_scaling, sizeof jp.print_scaling, "fill");
+        } else {
+            jp.render_flags = RENDER_FLAG_AUTO_FIT |
+                              RENDER_FLAG_AUTO_SCALE |
+                              RENDER_FLAG_CENTER_HORIZONTAL |
+                              RENDER_FLAG_CENTER_VERTICAL;
+            if (caps.ippVersionMajor >= 2)
+                snprintf(jp.print_scaling, sizeof jp.print_scaling, "fit");
+        }
     }
+
     if (wprintGetFinalJobParams(&jp, &caps) != OK) {
         pthread_mutex_unlock(&g_job_lock);
         set_error(err, errsz, "任务参数无可用格式");
         return -1;
+    }
+    if (is_raster) {
+        /* wprintGetFinalJobParams 会追加 AUTO_FIT_RENDER_FLAGS 里的 CENTER_ON_ORIENTATION，
+         * 导致竖版时清掉垂直居中；这里显式还原双轴居中。 */
+        jp.render_flags &= ~RENDER_FLAG_CENTER_ON_ORIENTATION;
+        jp.render_flags |= RENDER_FLAG_PORTRAIT_MODE |
+                           RENDER_FLAG_CENTER_HORIZONTAL |
+                           RENDER_FLAG_CENTER_VERTICAL;
     }
     jp.pdf_render_resolution = jp.pixel_units > 0 ? (int)jp.pixel_units : 300;
 
@@ -206,9 +254,10 @@ int kp_wprint_print_file(const char *ip, const printer_capabilities_t *caps_in,
     g_wait_result = ERROR;
     pthread_mutex_unlock(&g_wait_lock);
 
+    int use_dir_mode = pdf_dir_mode || (file_count > 1);
     char dirbuf[128] = "";
-    const char *start_path = filepath;
-    if (pdf_dir_mode) {
+    const char *start_path = filepaths[0];
+    if (use_dir_mode) {
         const char *td = getenv("TMPDIR");
         if (!td || !*td) td = "/tmp";
         snprintf(dirbuf, sizeof dirbuf, "%s/kpjob-XXXXXX", td);
@@ -239,18 +288,24 @@ int kp_wprint_print_file(const char *ip, const printer_capabilities_t *caps_in,
         return -1;
     }
 
-    if (pdf_dir_mode) {
-        if (wprintPage(job, 1, filepath, true, true, 0, 0, 0, 0) != OK) {
-            wprintCancelJob(job);
-            wprintEndJob(job);
-            rmdir(dirbuf);
-            pthread_mutex_unlock(&g_job_lock);
-            set_error(err, errsz, "添加页面失败");
-            return -1;
+    if (use_dir_mode) {
+        for (int i = 0; i < file_count; i++) {
+            bool is_last = (i == file_count - 1);
+            if (wprintPage(job, i + 1, filepaths[i], is_last,
+                           pdf_dir_mode ? true : false, 0, 0, 0, 0) != OK) {
+                wprintCancelJob(job);
+                wprintEndJob(job);
+                rmdir(dirbuf);
+                pthread_mutex_unlock(&g_job_lock);
+                set_error(err, errsz, "添加第 %d 页失败", i + 1);
+                return -1;
+            }
         }
     }
 
-    int finished = wait_job_done(60);
+    int timeout_sec = 60 + (file_count > 1 ? file_count * 15 : 0);
+    if (timeout_sec > 300) timeout_sec = 300;
+    int finished = wait_job_done(timeout_sec);
     if (!finished)
         wprintCancelJob(job);
     wprintEndJob(job);
@@ -306,4 +361,20 @@ int kp_wprint_print_file(const char *ip, const printer_capabilities_t *caps_in,
     }
     set_error(err, errsz, "无法连接 631");
     return -1;
+}
+
+int kp_wprint_print_file(const char *ip, const printer_capabilities_t *caps,
+                         const char *mime, const char *filepath, int pdf_dir_mode,
+                         int width, int height, int dpi,
+                         int duplex, int color,
+                         const char *media, int scale_mode, int borderless,
+                         int *ipp_status_out, int *http_status_out,
+                         char *err, size_t errsz)
+{
+    const char *files[1] = { filepath };
+    return kp_wprint_print_files(ip, caps, mime, files, 1, pdf_dir_mode,
+                                 width, height, dpi, duplex, color,
+                                 media, scale_mode, borderless,
+                                 ipp_status_out, http_status_out,
+                                 err, errsz);
 }

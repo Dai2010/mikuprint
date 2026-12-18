@@ -84,6 +84,9 @@ int kp_urf_dump(const char *path, const uint8_t *rgba, int width, int height,
 /* 调试：用 wprint 的 PWG / PCLm 编码器把 RGBA 落盘。 */
 int kp_wprint_encode_rgba(uint32_t fmt, const uint8_t *rgba, int width, int height,
                           int dpi, int copies, int duplex, int color, kp_buf_t *out);
+int kp_wprint_encode_pages(uint32_t fmt, const uint8_t *const *pages, int page_count,
+                           int width, int height, int dpi, int copies, int duplex,
+                           int color, const char *media, kp_buf_t *out);
 int kp_wprint_dump(const char *path, const char *fmt, const uint8_t *rgba,
                    int width, int height, int dpi, int color);
 
