@@ -39,7 +39,7 @@ struct MediaSizeTableElement {
     const unsigned int HeightInMicrometers;
 };
 
-#define SUPPORTED_MEDIA_SIZE_COUNT 29
+#define SUPPORTED_MEDIA_SIZE_COUNT 30
 extern struct MediaSizeTableElement SupportedMediaSizes[SUPPORTED_MEDIA_SIZE_COUNT];
 
 #endif // __MEDIA_H__

@@ -93,6 +93,8 @@ struct MediaSizeTableElement SupportedMediaSizes[SUPPORTED_MEDIA_SIZE_COUNT] = {
           210000, 297000 },
         { ISO_A5, "A5", 5830, 8270, 148, 210, "iso_a5_148x210mm",
           148000, 210000 },
+        { ISO_AND_JIS_A6, "A6", 4134, 5827, 105, 148, "iso_a6_105x148mm",
+          105000, 148000 },
 
         // Android system uses width of 10118
         { JIS_B4, "JIS B4", 10119, 14331, 257, 364, "jis_b4_257x364mm",

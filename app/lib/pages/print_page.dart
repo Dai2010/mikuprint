@@ -80,7 +80,10 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
       if (!mounted) return;
       final color =
           widget.printer.color == ColorCapability.color ? s.color : ColorMode.mono;
-      setState(() => _opts = _opts.copyWith(paper: s.paper, color: color));
+      final paper = s.paper.supportedBy(widget.printer.mediaSizes)
+          ? s.paper
+          : PaperSize.a4;
+      setState(() => _opts = _opts.copyWith(paper: paper, color: color));
     });
   }
 
@@ -124,6 +127,17 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     );
   }
 
+  /// 按页面宽高比计算输出尺寸；到达上限时缩窄另一边，避免拉伸。
+  (int, int) _fitPageSize(double ratio, int maxW, int maxH) {
+    var w = maxW;
+    var h = (ratio * w).round();
+    if (h > maxH) {
+      h = maxH;
+      w = (h / ratio).round().clamp(1, maxW);
+    }
+    return (w, h.clamp(1, maxH));
+  }
+
   /// 单页缩略图。PDF 走 pdfium 小尺寸渲染，图片直接缩。
   Future<ui.Image?> _thumbFor(int pageNo) async {
     const w = 132;
@@ -136,8 +150,8 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     final doc = _doc;
     if (doc == null || pageNo < 1 || pageNo > doc.pages.length) return null;
     final page = doc.pages[pageNo - 1];
-    final h = (page.height / page.width * w).round().clamp(1, 400);
-    final img = await _renderPageAtSize(page, w, h);
+    final (tw, th) = _fitPageSize(page.height / page.width, w, 400);
+    final img = await _renderPageAtSize(page, tw, th);
     if (img == null) return null;
     final completer = Completer<ui.Image>();
     ui.decodeImageFromPixels(
@@ -529,10 +543,10 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
 
   /// 单页渲染成 ui.Image，宽度取目标像素（缓存按 100 px 归档）。
   /// 超过 800 px 的按需现渲现弃，不留在缓存里。
-  Future<ui.Image?> _pageImage(int pageNo, int targetW) {
+  Future<ui.Image?> _pageImage(int pageNo, int targetW, {bool cache = true}) {
     final bucket = (targetW / 100).ceil() * 100;
     final key = '$pageNo@$bucket';
-    if (bucket >= 800) return _renderPageImage(pageNo, bucket);
+    if (!cache || bucket >= 800) return _renderPageImage(pageNo, bucket);
     return _pageCache.putIfAbsent(key, () => _renderPageImage(pageNo, bucket));
   }
 
@@ -545,8 +559,7 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
       final doc = _doc;
       if (doc == null || pageNo < 1 || pageNo > doc.pages.length) return null;
       final page = doc.pages[pageNo - 1];
-      final w = bucket;
-      final h = (page.height / page.width * w).round().clamp(1, 20000);
+      final (w, h) = _fitPageSize(page.height / page.width, bucket, 20000);
       final img = await _renderPageAtSize(page, w, h);
       if (img == null) return null;
       final completer = Completer<ui.Image>();
@@ -572,12 +585,13 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     );
 
     final used = <ui.Image>[];
-    final cells = SheetLayout.cells(Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), group.length);
+    final slots = _opts.pagesPerSheet <= 0 ? 1 : _opts.pagesPerSheet;
+    final cells = SheetLayout.cells(Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), slots);
     for (var i = 0; i < group.length && i < cells.length; i++) {
       final pageNo = group[i];
       if (pageNo == null) continue;
       final cell = cells[i];
-      final img = await _pageImage(pageNo, cell.width.round());
+      final img = await _pageImage(pageNo, cell.width.round(), cache: !forPrint);
       if (img == null) {
         // 预览可以少一页，出墨不行：缺页会静默印出一份内容不全的文档。
         if (forPrint) throw Exception('第 $pageNo 页排版失败');

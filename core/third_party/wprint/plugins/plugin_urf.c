@@ -23,6 +23,7 @@ extern int g_API_version;
 
 typedef struct {
     const ifc_print_job_t *print_ifc;
+    int color;
 } plugin_data_t;
 
 static const char *_mime_types[] = {
@@ -51,6 +52,7 @@ static int _start_job(wJob_t job_handle, const ifc_wprint_t *wprint_ifc_p,
     priv = (plugin_data_t *) malloc(sizeof(plugin_data_t));
     if (priv == NULL) return ERROR;
     priv->print_ifc = print_job_ifc_p;
+    priv->color = job_params->color_space != COLOR_SPACE_MONO;
     job_params->plugin_data = priv;
     return OK;
 }
@@ -83,7 +85,7 @@ static int _print_pixmap(plugin_data_t *priv, const char *pathname) {
     fclose(f);
     kp_buf_t out = {0};
     int result = ERROR;
-    if (kp_urf_encode_rgb(rgb, (int) w, (int) h, dpi, 1, &out) == 0 && out.len > 0 &&
+    if (kp_urf_encode_rgb(rgb, (int) w, (int) h, dpi, priv->color, &out) == 0 && out.len > 0 &&
         priv->print_ifc->send_data(priv->print_ifc, out.p, (int) out.len) == (int) out.len)
         result = OK;
     kp_buf_free(&out);

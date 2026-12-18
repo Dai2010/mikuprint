@@ -71,10 +71,12 @@ class _PrintSettingsPageState extends State<PrintSettingsPage> {
               runSpacing: 8,
               children: PaperSize.values.map((p) {
                 final on = _opts.paper == p;
+                final supported = p.supportedBy(widget.printer.mediaSizes);
                 return ChoiceChip(
                   label: Text(p.label),
                   selected: on,
-                  onSelected: (_) => _update(_opts.copyWith(paper: p)),
+                  onSelected:
+                      supported ? (_) => _update(_opts.copyWith(paper: p)) : null,
                 );
               }).toList(),
             ),

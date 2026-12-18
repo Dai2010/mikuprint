@@ -21,6 +21,20 @@ enum PaperSize {
   int pxWidth(int dpi) => (width300 * dpi) ~/ 300;
   int pxHeight(int dpi) => (height300 * dpi) ~/ 300;
 
+  /// 对应的 IPP/PWG 媒体名，与 wprint 媒体表与设备自述一致。
+  String get ippMediaName => switch (this) {
+        PaperSize.a4 => 'iso_a4_210x297mm',
+        PaperSize.a5 => 'iso_a5_148x210mm',
+        PaperSize.a6 => 'iso_a6_105x148mm',
+        PaperSize.b5 => 'jis_b5_182x257mm',
+        PaperSize.letter => 'na_letter_8.5x11in',
+        PaperSize.legal => 'na_legal_8.5x14in',
+      };
+
+  /// 设备没报媒体列表时按支持处理，避免把选项全禁掉。
+  bool supportedBy(List<String> mediaSizes) =>
+      mediaSizes.isEmpty || mediaSizes.contains(ippMediaName);
+
   /// 打印时 PWG 页头用的宽高比，便于核对。
   double get aspect => width300 / height300;
 }

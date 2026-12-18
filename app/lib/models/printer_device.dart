@@ -303,10 +303,16 @@ class PrinterProfile {
     }
 
     // 瞬时状态不进落盘，但首页的在线/状态显示要跟着刷新。
-    state = live.state;
-    stateMessage = live.stateMessage;
-    status = live.status;
-    acceptingJobs = live.acceptingJobs;
+    // IPP 探测不带状态属性时这些字段是 0/空串，不能拿来覆盖旧状态。
+    final hasState = live.state != 0 ||
+        live.stateMessage.isNotEmpty ||
+        (live.status.isNotEmpty && live.status != 'none');
+    if (hasState) {
+      if (live.state != 0) state = live.state;
+      stateMessage = live.stateMessage;
+      status = live.status;
+      acceptingJobs = live.acceptingJobs;
+    }
 
     if (live.mediaDefault.isNotEmpty && live.mediaDefault != mediaDefault) {
       mediaDefault = live.mediaDefault;
@@ -345,8 +351,8 @@ class PrinterProfile {
       maxCopies = live.maxCopies;
       changed = true;
     }
-    if (live.borderless != borderless) {
-      borderless = live.borderless;
+    if (live.borderless && !borderless) {
+      borderless = true;
       changed = true;
     }
     return changed;

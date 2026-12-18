@@ -455,6 +455,12 @@ def check_encode(tmp):
     assert data.startswith(b"%PDF"), data[:16]
     assert len(data) > 200
 
+    p = os.path.join(tmp, "a6.pclm")
+    r = run("wprintdump", p, "pclm", "0", "300", "1240", "1748", timeout=90)
+    assert r.returncode == 0, r.stdout + r.stderr
+    data = open(p, "rb").read()
+    assert b"/MediaBox [ 0 0 298 420 ]" in data[:20000], data[:2000]
+
 
 def check_ipp(tmp):
     srv = Server(("127.0.0.1", TEST_IPP_PORT), Handler)
