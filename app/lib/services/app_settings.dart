@@ -8,7 +8,7 @@ import '../models/paper.dart';
 import '../models/print_options.dart';
 
 /// 与 pubspec.yaml 的 version 同步改。
-const String kAppVersion = '0.4.0';
+const String kAppVersion = '0.4.1';
 
 /// 应用级默认值：新开一个打印任务时套用，不覆盖用户在打印页里的临时改动。
 class AppSettings {
