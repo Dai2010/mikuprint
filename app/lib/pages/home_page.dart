@@ -105,18 +105,21 @@ class _HomePageState extends State<HomePage> {
   ) {
     final before =
         (d.usableProtocols, d.preferredProtocol, d.online, d.lpdQueue);
+    var changed = false;
     if (lpdQueue.isNotEmpty) {
-      if (d.lpdQueue != lpdQueue) d.lpdQueue = lpdQueue;
+      if (d.lpdQueue != lpdQueue) {
+        d.lpdQueue = lpdQueue;
+        changed = true;
+      }
       if ((d.usableProtocols & PortMask.lpd515) == 0) {
         d.usableProtocols |= PortMask.lpd515;
       }
     }
     if (ipp != null) {
       d.online = true;
-      d.state = ipp.state;
-      d.stateMessage = ipp.stateMessage;
       d.usableProtocols |= PortMask.ipp631;
       d.preferredProtocol = PortMask.ipp631;
+      if (d.applyLiveIpp(ipp)) changed = true;
     } else if (raw.rc == 0) {
       d.online = true;
       d.state = raw.state;
@@ -126,7 +129,8 @@ class _HomePageState extends State<HomePage> {
     } else {
       d.online = false;
     }
-    return before.$1 != d.usableProtocols ||
+    return changed ||
+        before.$1 != d.usableProtocols ||
         before.$2 != d.preferredProtocol ||
         before.$3 != d.online ||
         before.$4 != d.lpdQueue;
@@ -212,8 +216,11 @@ class _HomePageState extends State<HomePage> {
     if (action == 'reprobe') {
       final live = await _probeLive(dev.ip, knownLpd: dev.lpdQueue);
       if (!mounted || index >= _devices.length) return;
-      setState(() => _applyLive(_devices[index], live.$1, live.$2, live.$3));
-      _persist();
+      var changed = false;
+      setState(() {
+        changed = _applyLive(_devices[index], live.$1, live.$2, live.$3);
+      });
+      if (changed) _persist();
       if (live.$1 == null && live.$2.rc != 0) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('无法连接 ${dev.ip}'), duration: const Duration(seconds: 2)),

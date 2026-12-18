@@ -113,6 +113,17 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     _pageCache.clear();
   }
 
+  /// 整页渲染到 w×h 像素。pdfrx 的 fullWidth/fullHeight 是输出像素尺寸，
+  /// 传页面点尺寸只会把 PDF 按 72 dpi 画进位图左上角。
+  Future<PdfImage?> _renderPageAtSize(PdfPage page, int w, int h) {
+    return page.render(
+      width: w,
+      height: h,
+      fullWidth: w.toDouble(),
+      fullHeight: h.toDouble(),
+    );
+  }
+
   /// 单页缩略图。PDF 走 pdfium 小尺寸渲染，图片直接缩。
   Future<ui.Image?> _thumbFor(int pageNo) async {
     const w = 132;
@@ -126,12 +137,7 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     if (doc == null || pageNo < 1 || pageNo > doc.pages.length) return null;
     final page = doc.pages[pageNo - 1];
     final h = (page.height / page.width * w).round().clamp(1, 400);
-    final img = await page.render(
-      width: w,
-      height: h,
-      fullWidth: page.width,
-      fullHeight: page.height,
-    );
+    final img = await _renderPageAtSize(page, w, h);
     if (img == null) return null;
     final completer = Completer<ui.Image>();
     ui.decodeImageFromPixels(
@@ -541,12 +547,7 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
       final page = doc.pages[pageNo - 1];
       final w = bucket;
       final h = (page.height / page.width * w).round().clamp(1, 20000);
-      final img = await page.render(
-        width: w,
-        height: h,
-        fullWidth: page.width,
-        fullHeight: page.height,
-      );
+      final img = await _renderPageAtSize(page, w, h);
       if (img == null) return null;
       final completer = Completer<ui.Image>();
       ui.decodeImageFromPixels(

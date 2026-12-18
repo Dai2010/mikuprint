@@ -69,42 +69,42 @@ class DiscoveredDevice {
 /// 阶段 2：选中设备后探测出的能力档案。
 class PrinterProfile {
   final String ip;
-  final String rawName;
-  final String model;
-  final String uuid;
+  String rawName;
+  String model;
+  String uuid;
   final int openPorts;
   int usableProtocols;
   int preferredProtocol;
-  final List<String> formats;
-  final int formatMask;
-  final String ippPath;
-  final String failReason;
-  final String mdnsPdl;
+  List<String> formats;
+  int formatMask;
+  String ippPath;
+  String failReason;
+  String mdnsPdl;
   String lpdQueue;
-  final DuplexCapability duplex;
-  final ColorCapability color;
-  final String status;
-  final bool acceptingJobs;
-  final int scanProtocols;
+  DuplexCapability duplex;
+  ColorCapability color;
+  String status;
+  bool acceptingJobs;
+  int scanProtocols;
   int state;
   String stateMessage;
-  final String mediaDefault;
-  final List<String> mediaSizes;
-  final List<String> mediaTypes;
-  final List<String> mediaTrays;
-  final List<String> colorModes;
-  final List<String> sides;
-  final List<int> resolutions;
-  final List<int> printQualities;
-  final int maxCopies;
-  final bool borderless;
-  final bool canPrintPdf;
-  final bool canPrintPclm;
-  final bool canPrintPwg;
-  final bool canPrintUrf;
-  final bool canPrintPcl5;
-  final bool canPrintPcl6;
-  final bool canPrintPs;
+  String mediaDefault;
+  List<String> mediaSizes;
+  List<String> mediaTypes;
+  List<String> mediaTrays;
+  List<String> colorModes;
+  List<String> sides;
+  List<int> resolutions;
+  List<int> printQualities;
+  int maxCopies;
+  bool borderless;
+  bool canPrintPdf;
+  bool canPrintPclm;
+  bool canPrintPwg;
+  bool canPrintUrf;
+  bool canPrintPcl5;
+  bool canPrintPcl6;
+  bool canPrintPs;
   bool online;
 
   PrinterProfile({
@@ -207,6 +207,149 @@ class PrinterProfile {
     if (status.contains('media-jam')) return '卡纸';
     if (status.contains('door-open')) return '舱门未关';
     return '';
+  }
+
+  static bool _sameList<T>(List<T> a, List<T> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// 把一次实时 IPP 探测的能力合进当前档案。
+  /// 设备没报的字段（空列表、未知枚举）不覆盖旧值，返回是否有需要落盘的改动。
+  bool applyLiveIpp(PrinterProfile live) {
+    var changed = false;
+
+    if (live.rawName.isNotEmpty && live.rawName != rawName) {
+      rawName = live.rawName;
+      changed = true;
+    }
+    if (live.model.isNotEmpty && live.model != model) {
+      model = live.model;
+      changed = true;
+    }
+    if (live.uuid.isNotEmpty && live.uuid != uuid) {
+      uuid = live.uuid;
+      changed = true;
+    }
+    if (live.formatMask != 0 &&
+        (formatMask != live.formatMask || !_sameList(formats, live.formats))) {
+      formats = List<String>.of(live.formats);
+      formatMask = live.formatMask;
+      changed = true;
+    }
+    final m = formatMask;
+    final fPdf = (m & (1 << 3)) != 0;
+    final fPclm = (m & (1 << 2)) != 0;
+    final fPwg = (m & (1 << 1)) != 0;
+    final fUrf = (m & (1 << 0)) != 0;
+    final fPcl5 = (m & (1 << 5)) != 0;
+    final fPcl6 = (m & (1 << 4)) != 0;
+    final fPs = (m & (1 << 7)) != 0;
+    if (canPrintPdf != fPdf) {
+      canPrintPdf = fPdf;
+      changed = true;
+    }
+    if (canPrintPclm != fPclm) {
+      canPrintPclm = fPclm;
+      changed = true;
+    }
+    if (canPrintPwg != fPwg) {
+      canPrintPwg = fPwg;
+      changed = true;
+    }
+    if (canPrintUrf != fUrf) {
+      canPrintUrf = fUrf;
+      changed = true;
+    }
+    if (canPrintPcl5 != fPcl5) {
+      canPrintPcl5 = fPcl5;
+      changed = true;
+    }
+    if (canPrintPcl6 != fPcl6) {
+      canPrintPcl6 = fPcl6;
+      changed = true;
+    }
+    if (canPrintPs != fPs) {
+      canPrintPs = fPs;
+      changed = true;
+    }
+
+    if (live.ippPath.isNotEmpty && live.ippPath != ippPath) {
+      ippPath = live.ippPath;
+      changed = true;
+    }
+    if (live.failReason != failReason) {
+      failReason = live.failReason;
+      changed = true;
+    }
+    if (live.mdnsPdl.isNotEmpty && live.mdnsPdl != mdnsPdl) {
+      mdnsPdl = live.mdnsPdl;
+      changed = true;
+    }
+    if (live.duplex != DuplexCapability.unknown && live.duplex != duplex) {
+      duplex = live.duplex;
+      changed = true;
+    }
+    if (live.color != ColorCapability.unknown && live.color != color) {
+      color = live.color;
+      changed = true;
+    }
+    if (live.scanProtocols != 0 && live.scanProtocols != scanProtocols) {
+      scanProtocols = live.scanProtocols;
+      changed = true;
+    }
+
+    // 瞬时状态不进落盘，但首页的在线/状态显示要跟着刷新。
+    state = live.state;
+    stateMessage = live.stateMessage;
+    status = live.status;
+    acceptingJobs = live.acceptingJobs;
+
+    if (live.mediaDefault.isNotEmpty && live.mediaDefault != mediaDefault) {
+      mediaDefault = live.mediaDefault;
+      changed = true;
+    }
+    if (live.mediaSizes.isNotEmpty && !_sameList(mediaSizes, live.mediaSizes)) {
+      mediaSizes = List<String>.of(live.mediaSizes);
+      changed = true;
+    }
+    if (live.mediaTypes.isNotEmpty && !_sameList(mediaTypes, live.mediaTypes)) {
+      mediaTypes = List<String>.of(live.mediaTypes);
+      changed = true;
+    }
+    if (live.mediaTrays.isNotEmpty && !_sameList(mediaTrays, live.mediaTrays)) {
+      mediaTrays = List<String>.of(live.mediaTrays);
+      changed = true;
+    }
+    if (live.colorModes.isNotEmpty && !_sameList(colorModes, live.colorModes)) {
+      colorModes = List<String>.of(live.colorModes);
+      changed = true;
+    }
+    if (live.sides.isNotEmpty && !_sameList(sides, live.sides)) {
+      sides = List<String>.of(live.sides);
+      changed = true;
+    }
+    if (live.resolutions.isNotEmpty && !_sameList(resolutions, live.resolutions)) {
+      resolutions = List<int>.of(live.resolutions);
+      changed = true;
+    }
+    if (live.printQualities.isNotEmpty &&
+        !_sameList(printQualities, live.printQualities)) {
+      printQualities = List<int>.of(live.printQualities);
+      changed = true;
+    }
+    if (live.maxCopies > 0 && live.maxCopies != maxCopies) {
+      maxCopies = live.maxCopies;
+      changed = true;
+    }
+    if (live.borderless != borderless) {
+      borderless = live.borderless;
+      changed = true;
+    }
+    return changed;
   }
 }
 
