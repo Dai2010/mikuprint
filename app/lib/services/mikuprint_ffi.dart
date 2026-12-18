@@ -188,6 +188,8 @@ typedef _DocNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>
     IntPtr, Int32, Int32, Pointer<Utf8>, Int32);
 typedef _DocDart = int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>,
     int, int, int, Pointer<Utf8>, int);
+typedef _SetenvNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Int32);
+typedef _SetenvDart = int Function(Pointer<Utf8>, Pointer<Utf8>, int);
 
 base class _ScannerCaps extends Struct {
   @Uint8()
@@ -816,6 +818,32 @@ class MikuPrintCore {
       calloc.free(ipn);
       calloc.free(mimen);
       calloc.free(err);
+    }
+  }
+
+  /// 把 C 核心使用的临时目录指到 App 自己的可写缓存目录。
+  static void setTempDir(String path) {
+    if (path.isEmpty) return;
+    _SetenvDart? setenv;
+    try {
+      final libc = DynamicLibrary.open(
+          Platform.isAndroid ? 'libc.so' : 'libc.so.6');
+      setenv = libc.lookupFunction<_SetenvNative, _SetenvDart>('setenv');
+    } catch (_) {
+      try {
+        setenv = DynamicLibrary.process()
+            .lookupFunction<_SetenvNative, _SetenvDart>('setenv');
+      } catch (_) {
+        return;
+      }
+    }
+    final name = 'TMPDIR'.toNativeUtf8();
+    final value = path.toNativeUtf8();
+    try {
+      setenv(name, value, 1);
+    } finally {
+      calloc.free(name);
+      calloc.free(value);
     }
   }
 
