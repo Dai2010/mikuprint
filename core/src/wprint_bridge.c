@@ -192,7 +192,7 @@ media_size_t kp_wprint_media_for_pixels(int w, int h, int dpi)
         }
     }
     media_size_t m = SupportedMediaSizes[best].media_size;
-    if (m == US_LETTER || m == ISO_A5 || m == JIS_B5 ||
+    if (m == US_LETTER || m == ISO_A5 || m == ISO_AND_JIS_A6 || m == JIS_B5 ||
         m == INDEX_CARD_4X6 || m == US_LEGAL || m == ISO_A4)
         return m;
     /* Keep mainstream paper choices exact for the common app sizes. */
