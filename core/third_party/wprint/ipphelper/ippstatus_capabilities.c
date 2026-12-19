@@ -161,6 +161,7 @@ static status_t _get_capabilities(const ifc_printer_capabilities_t *this_p,
 
         caps = IMPL(ipp_capabilities_t, ifc, this_p);
         if (caps->http == NULL) {
+            result = WPRINT_CAPS_TRANSPORT_ERROR;
             LOGD("_get_capabilities: caps->http is NULL");
             break;
         }
@@ -185,7 +186,7 @@ static status_t _get_capabilities(const ifc_printer_capabilities_t *this_p,
             LOGE("_get_capabilities: %s response is null:  ipp_status %d %s",
                     caps->printer_caps.printerUri, ipp_status, ippErrorString(ipp_status));
         } else {
-            ipp_status = cupsLastError();
+            ipp_status = ippGetStatusCode(response);
             LOGD("ipp CUPS last ERROR: %d, %s", ipp_status, ippErrorString(ipp_status));
             LOGD("%s received, now call parse_printerAttributes:", ippOpString(op));
             parse_printerAttributes(response, capabilities);
@@ -203,10 +204,15 @@ static status_t _get_capabilities(const ifc_printer_capabilities_t *this_p,
             }
         }
 
-        if (ipp_status >= IPP_OK && ipp_status < IPP_REDIRECTION_OTHER_SITE && response != NULL) {
+        http_status_t http_status = httpGetStatus(caps->http);
+        if (response && ipp_status >= IPP_OK && ipp_status < IPP_REDIRECTION_OTHER_SITE) {
             result = OK;
-        } else {
-            result = ERROR;
+        } else if (http_status == HTTP_STATUS_NOT_FOUND || http_status == HTTP_STATUS_GONE ||
+                (response && (ipp_status == IPP_NOT_FOUND || ipp_status == IPP_STATUS_ERROR_GONE))) {
+            result = WPRINT_CAPS_PATH_NOT_FOUND;
+        } else if (!response && (http_status == HTTP_ERROR || http_status == HTTP_STATUS_NONE ||
+                http_status == HTTP_CONTINUE || http_status == HTTP_STATUS_REQUEST_TIMEOUT)) {
+            result = WPRINT_CAPS_TRANSPORT_ERROR;
         }
     } while (0);
 

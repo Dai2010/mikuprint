@@ -298,6 +298,7 @@ jobs:
         run: |
           python3 tests/test_pdf.py build/kpcli
           python3 tests/test_core.py build/kpcli
+          python3 tests/test_print_sizing.py build/libmikuprint.so
 
       - name: Build Linux bundle
         working-directory: app

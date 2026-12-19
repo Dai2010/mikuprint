@@ -58,6 +58,17 @@ enum PaperSize {
   bool supportedBy(List<String> mediaSizes) =>
       mediaSizes.isEmpty || mediaSizes.contains(ippMediaName);
 
+  PaperSize? forPrinter(List<String> sizes, String mediaDefault) {
+    if (sizes.isNotEmpty && supportedBy(sizes)) return this;
+    for (final name in [mediaDefault, ...sizes]) {
+      if (sizes.isNotEmpty && !sizes.contains(name)) continue;
+      for (final paper in PaperSize.values) {
+        if (paper.ippMediaName == name) return paper;
+      }
+    }
+    return sizes.isEmpty ? this : null;
+  }
+
   /// 打印时 PWG 页头用的宽高比，便于核对。
   double get aspect => width300 / height300;
 }

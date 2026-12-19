@@ -37,11 +37,13 @@ static uint32_t parse_cmd_field(const char *resp)
 
         char *save = NULL;
         for (char *t = strtok_r(buf, ",", &save); t; t = strtok_r(NULL, ",", &save)) {
-            while (*t == ' ')
-                t++;
-            if (!strcasecmp(t, "PCLXL") || !strcasecmp(t, "PCL-XL"))
+            kp_trim(t);
+            if (!strcasecmp(t, "PCLXL") || !strcasecmp(t, "PCL-XL") ||
+                !strcasecmp(t, "PCL6") || !strcasecmp(t, "PCL XL"))
                 f |= KP_FMT_PCL6;
-            else if (!strcasecmp(t, "PCL") || !strcasecmp(t, "PCL3") ||
+            else if (!strcasecmp(t, "PCLM"))
+                f |= KP_FMT_PCLM;
+            else if (!strcasecmp(t, "PCL") ||
                      !strcasecmp(t, "PCL5") || !strcasecmp(t, "PCL5C") ||
                      !strcasecmp(t, "PCL5E"))
                 f |= KP_FMT_PCL5;
@@ -67,16 +69,26 @@ uint32_t kp_parse_pdl_formats(const char *pdl)
     uint32_t f = KP_FMT_NONE;
     if (!pdl || !*pdl)
         return f;
-    if (strcasestr(pdl, "pwg-raster"))
-        f |= KP_FMT_PWG;
-    if (strcasestr(pdl, "urf"))
-        f |= KP_FMT_URF;
-    if (strcasestr(pdl, "pdf"))
-        f |= KP_FMT_PDF;
-    if (strcasestr(pdl, "pcl"))
-        f |= KP_FMT_PCL6;
-    if (strcasestr(pdl, "postscript"))
-        f |= KP_FMT_PS;
+    static const struct { const char *mime; uint32_t bit; } types[] = {
+        {"image/pwg-raster", KP_FMT_PWG}, {"image/urf", KP_FMT_URF},
+        {"application/pdf", KP_FMT_PDF}, {"application/postscript", KP_FMT_PS},
+        {"application/pclm", KP_FMT_PCLM}, {"application/vnd.hp-pclm", KP_FMT_PCLM},
+        {"application/vnd.hp-pcl", KP_FMT_PCL5}, {"application/pcl", KP_FMT_PCL5},
+        {"application/pcl5", KP_FMT_PCL5}, {"application/vnd.hp-pcl5", KP_FMT_PCL5},
+        {"application/vnd.hp-pclxl", KP_FMT_PCL6}, {"application/pclxl", KP_FMT_PCL6},
+        {"application/pcl6", KP_FMT_PCL6}, {"application/vnd.hp-pcl6", KP_FMT_PCL6}
+    };
+    while (*pdl) {
+        pdl += strspn(pdl, " \t\r\n,");
+        size_t n = strcspn(pdl, ",; \t\r\n");
+        for (size_t i = 0; i < sizeof types / sizeof types[0]; i++) {
+            if (n == strlen(types[i].mime) && !strncasecmp(pdl, types[i].mime, n)) {
+                f |= types[i].bit;
+                break;
+            }
+        }
+        pdl += strcspn(pdl, ",");
+    }
     return f;
 }
 
@@ -199,19 +211,10 @@ int kp_raw9100_probe_ex(const char *ip, const char *mdns_pdl, int timeout_ms,
     /* 只采信设备自述（CMD: / pdl=）。mDNS pdl 优先级高于 1284 CMD。 */
     uint32_t f_cmd = resp.p ? parse_cmd_field(resp.p) : KP_FMT_NONE;
     uint32_t f_pdl = kp_parse_pdl_formats(mdns_pdl);
-    uint32_t f = KP_FMT_NONE;
-    uint8_t src = KP_CAP_SRC_NONE;
-    if (f_pdl) {
-        f = f_pdl;
-        src = KP_CAP_SRC_MDNS;
-    } else if (f_cmd) {
-        f = f_cmd;
-        src = KP_CAP_SRC_1284;
-    }
     if (formats)
-        *formats = f;
+        *formats = f_pdl | f_cmd;
     if (format_source)
-        *format_source = src;
+        *format_source = f_pdl ? KP_CAP_SRC_MDNS : f_cmd ? KP_CAP_SRC_1284 : KP_CAP_SRC_NONE;
 
     kp_buf_free(&resp);
     /* 连得上就算 9100 可用：有的机型不回 PJL，但 raw 照样能收作业。 */

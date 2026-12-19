@@ -72,7 +72,7 @@ class PrinterProfile {
   String rawName;
   String model;
   String uuid;
-  final int openPorts;
+  int openPorts;
   int usableProtocols;
   int preferredProtocol;
   List<String> formats;

@@ -25,11 +25,11 @@ int kp_ipp_port(void)
 }
 
 static void map_caps(const printer_capabilities_t *caps, const char *ip,
-                     const char *path, kp_device_profile_t *out)
+                     kp_device_profile_t *out)
 {
     memset(out, 0, sizeof *out);
     snprintf(out->ip, sizeof out->ip, "%s", ip);
-    snprintf(out->ipp_path, sizeof out->ipp_path, "%s", path);
+    snprintf(out->ipp_path, sizeof out->ipp_path, "%s", caps->httpResource);
     out->rp_source = KP_CAP_SRC_IPP;
     snprintf(out->name, sizeof out->name, "%s", caps->name);
     snprintf(out->model, sizeof out->model, "%s", caps->make);
@@ -100,7 +100,9 @@ static void map_caps(const printer_capabilities_t *caps, const char *ip,
 int kp_ipp_get_attributes(const char *ip, int timeout_ms,
                           kp_device_profile_t *out)
 {
-    return kp_ipp_get_attributes_path(ip, "/ipp/print", timeout_ms, out);
+    kp_device_profile_t saved;
+    const char *path = kp_cap_cache_get(ip, &saved) ? saved.ipp_path : NULL;
+    return kp_ipp_get_attributes_path(ip, path, timeout_ms, out);
 }
 
 int kp_ipp_get_attributes_path(const char *ip, const char *path, int timeout_ms,
@@ -108,18 +110,33 @@ int kp_ipp_get_attributes_path(const char *ip, const char *path, int timeout_ms,
 {
     if (!ip || !out)
         return -1;
-    if (!path || !*path)
-        path = "/ipp/print";
-
-    printer_capabilities_t caps;
-    if (kp_wprint_probe_caps(ip, path, timeout_ms, &caps) != 0)
-        return -1;
-    if (!caps.httpResource[0])
-        snprintf(caps.httpResource, sizeof caps.httpResource, "%s", path);
-    map_caps(&caps, ip, path, out);
-    kp_wprint_caps_store(ip, &caps);
-    kp_cap_cache_store(out);
-    return 0;
+    char norm[160] = "";
+    const char *first = NULL;
+    if (path && *path) {
+        if (path[0] == '/')
+            snprintf(norm, sizeof norm, "%s", path);
+        else
+            snprintf(norm, sizeof norm, "/%s", path);
+        first = norm;
+    }
+    const char *paths[] = {first, "/ipp/print", "/ipp", "/"};
+    long long deadline = kp_now_ms() + (timeout_ms > 0 ? timeout_ms : 4000);
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+        if (!paths[i] || !*paths[i] || (i && first && !strcmp(paths[i], first)))
+            continue;
+        int left = (int)(deadline - kp_now_ms());
+        if (left <= 0) break;
+        printer_capabilities_t caps;
+        int rc = kp_wprint_probe_caps(ip, paths[i], left, &caps);
+        if (rc == WPRINT_CAPS_PATH_NOT_FOUND) continue;
+        if (rc != OK || strlen(caps.httpResource) >= sizeof out->ipp_path)
+            return -1;
+        map_caps(&caps, ip, out);
+        kp_wprint_caps_store(ip, &caps);
+        kp_cap_cache_store(out);
+        return 0;
+    }
+    return -1;
 }
 
 int kp_ipp_state_only(const char *ip, int timeout_ms,

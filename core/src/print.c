@@ -166,142 +166,9 @@ static size_t pwg_encode(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *o
     return out->len;
 }
 
-static int str_contains_ci(const char *haystack, const char *needle)
-{
-    if (!haystack || !needle || !*needle)
-        return 0;
-    size_t nlen = strlen(needle);
-    for (const char *p = haystack; *p; p++) {
-        size_t i = 0;
-        while (i < nlen && p[i] &&
-               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
-            i++;
-        }
-        if (i == nlen)
-            return 1;
-    }
-    return 0;
-}
-
-/* PCL5 纸型代码（ESC & l <code > A）：优先按 IPP 媒体名，否则按像素物理尺寸推断。 */
-static int pcl5_paper_code(const char *media, int w, int h, int dpi)
-{
-    if (media && *media) {
-        if (str_contains_ci(media, "letter"))    return 2;
-        if (str_contains_ci(media, "legal"))     return 3;
-        if (str_contains_ci(media, "executive")) return 1;
-        if (str_contains_ci(media, "a3"))        return 27;
-        if (str_contains_ci(media, "a4"))        return 26;
-        if (str_contains_ci(media, "a5"))        return 25;
-        if (str_contains_ci(media, "a6"))        return 24;
-        if (str_contains_ci(media, "b5"))        return 45;
-    }
-    if (w > 0 && h > 0 && dpi > 0) {
-        double wm = (double)w * 25.4 / (double)dpi;
-        double hm = (double)h * 25.4 / (double)dpi;
-        double smin = wm < hm ? wm : hm;
-        double smax = wm < hm ? hm : wm;
-        static const struct { double w; double h; int code; } table[] = {
-            { 210.0, 297.0, 26 }, /* A4 */
-            { 148.0, 210.0, 25 }, /* A5 */
-            { 105.0, 148.0, 24 }, /* A6 */
-            { 182.0, 257.0, 45 }, /* JIS B5 */
-            { 215.9, 279.4,  2 }, /* Letter */
-            { 215.9, 355.6,  3 }, /* Legal */
-            { 297.0, 420.0, 27 }, /* A3 */
-        };
-        int best = 26;
-        double best_err = 12.0;
-        for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
-            double err = fabs(smin - table[i].w) + fabs(smax - table[i].h);
-            if (err < best_err) {
-                best_err = err;
-                best = table[i].code;
-            }
-        }
-        return best;
-    }
-    return 26;
-}
-
-static void pcl5_page_body(const uint8_t *bits, int w, int h, int dpi, kp_buf_t *out)
-{
-    int bpl = (w + 7) / 8;
-    char cmd[64];
-
-    kp_buf_adds(out, "\x1b*p0x0Y");
-    snprintf(cmd, sizeof cmd, "\x1b*t%dR", dpi);
-    kp_buf_adds(out, cmd);
-    kp_buf_adds(out, "\x1b*r1A");
-
-    for (int y = 0; y < h; y++) {
-        snprintf(cmd, sizeof cmd, "\x1b*b%dW", bpl);
-        kp_buf_adds(out, cmd);
-        kp_buf_add(out, bits + (size_t)y * bpl, (size_t)bpl);
-    }
-    kp_buf_adds(out, "\x1b*rB");
-    kp_buf_adds(out, "\x0c");
-}
-
-static size_t pcl5_encode_pages(const uint8_t *const *pages, int page_count,
-                                int w, int h, int dpi,
-                                int copies, int duplex, const char *media,
-                                kp_buf_t *out)
-{
-    if (!pages || page_count <= 0)
-        return 0;
-    int bpl = (w + 7) / 8;
-    size_t bits_sz = (size_t)bpl * (size_t)h;
-    uint8_t *gray = malloc((size_t)w * (size_t)h);
-    uint8_t **bits_list = calloc((size_t)page_count, sizeof(uint8_t *));
-    if (!gray || !bits_list) {
-        free(gray);
-        free(bits_list);
-        return 0;
-    }
-
-    int ok = 1;
-    for (int p = 0; p < page_count; p++) {
-        bits_list[p] = calloc(1, bits_sz);
-        if (!bits_list[p]) {
-            ok = 0;
-            break;
-        }
-        rgba_to_gray(pages[p], w, h, gray);
-        gray_to_1bpp(gray, w, h, bits_list[p]);
-    }
-    free(gray);
-
-    if (ok) {
-        char cmd[64];
-        int paper_code = pcl5_paper_code(media, w, h, dpi);
-        /* 作业级初始化只发一次：复位、纵向、纸型、关闭穿孔跳过、清零上/左边距、单双面。 */
-        kp_buf_adds(out, "\x1b" "E");
-        kp_buf_adds(out, "\x1b&l0O");
-        snprintf(cmd, sizeof cmd, "\x1b&l%dA", paper_code);
-        kp_buf_adds(out, cmd);
-        kp_buf_adds(out, "\x1b&l0L");
-        kp_buf_adds(out, "\x1b&l0E");
-        kp_buf_adds(out, "\x1b&a0L");
-        kp_buf_adds(out, duplex ? "\x1b&l1S" : "\x1b&l0S");
-
-        int ncopies = copies > 0 ? copies : 1;
-        for (int c = 0; c < ncopies; c++) {
-            for (int p = 0; p < page_count; p++)
-                pcl5_page_body(bits_list[p], w, h, dpi, out);
-        }
-        kp_buf_adds(out, "\x1b" "E");
-    }
-
-    for (int p = 0; p < page_count; p++)
-        free(bits_list[p]);
-    free(bits_list);
-    return ok ? out->len : 0;
-}
-
 static int urf_encode_pages(const uint8_t *const *pages, int page_count,
-                            int w, int h, int dpi, int copies, int color,
-                            kp_buf_t *out)
+                            int w, int h, int dpi, int copies, int duplex,
+                            int color, kp_buf_t *out)
 {
     if (!pages || page_count <= 0)
         return -1;
@@ -311,8 +178,8 @@ static int urf_encode_pages(const uint8_t *const *pages, int page_count,
     for (int c = 0; c < ncopies; c++) {
         for (int p = 0; p < page_count; p++) {
             kp_buf_t one = {0};
-            if (kp_urf_encode_rgba(pages[p], w, h, dpi, color, &one) != 0 ||
-                one.len <= 12) {
+            if (kp_urf_encode_rgba_ex(pages[p], w, h, dpi, color, duplex,
+                                      &one) != 0 || one.len <= 12) {
                 kp_buf_free(&one);
                 return -1;
             }
@@ -440,6 +307,7 @@ static const char *raw_pjl_lang(uint32_t fmt)
     case KP_FMT_PCL5: return "PCL";
     case KP_FMT_PCL6: return "PCLXL";
     case KP_FMT_PS:   return "POSTSCRIPT";
+    case KP_FMT_PDF:  return "PDF";
     case KP_FMT_PWG:  return "PWG";
     case KP_FMT_URF:  return "URF";
     default:          return NULL;
@@ -562,8 +430,17 @@ static void resolve_caps(const char *ip, uint32_t formats,
         prof->supported_formats = formats;
     kp_cap_derive_flags(prof);
 
-    if (!kp_wprint_caps_load(ip, caps))
+    if (!kp_wprint_caps_load(ip, caps)) {
         kp_wprint_caps_from_profile(prof, caps);
+    } else if (formats) {
+        caps->canPrintPDF &= (formats & KP_FMT_PDF) != 0;
+        caps->canPrintPCLm &= (formats & KP_FMT_PCLM) != 0;
+        caps->canPrintPWG &= (formats & KP_FMT_PWG) != 0;
+        caps->canPrintURF &= (formats & KP_FMT_URF) != 0;
+        caps->canPrintPCL5 &= (formats & KP_FMT_PCL5) != 0;
+        caps->canPrintPCL6 &= (formats & KP_FMT_PCL6) != 0;
+        caps->canPrintPostScript &= (formats & KP_FMT_PS) != 0;
+    }
     if (prof->ipp_path[0])
         snprintf(caps->httpResource, sizeof caps->httpResource, "%s", prof->ipp_path);
     if (!caps->httpResource[0])
@@ -608,6 +485,31 @@ static int ipp_can_raster(const printer_capabilities_t *caps)
     return caps->canPrintPCLm || caps->canPrintPWG || caps->canPrintURF;
 }
 
+static uint32_t ipp_pick_next_raster(const printer_capabilities_t *caps)
+{
+    if (caps->canPrintPCLm) return KP_FMT_PCLM;
+    if (caps->canPrintPWG)  return KP_FMT_PWG;
+    if (caps->canPrintURF)  return KP_FMT_URF;
+    return 0;
+}
+
+static void ipp_clear_format(printer_capabilities_t *caps, uint32_t fmt)
+{
+    if (fmt == KP_FMT_PCLM) caps->canPrintPCLm = 0;
+    else if (fmt == KP_FMT_PWG) caps->canPrintPWG = 0;
+    else if (fmt == KP_FMT_URF) caps->canPrintURF = 0;
+    else if (fmt == KP_FMT_PDF) caps->canPrintPDF = 0;
+}
+
+static void ipp_apply_quirks(printer_capabilities_t *caps, uint32_t rejected)
+{
+    if (!rejected) return;
+    if (rejected & KP_FMT_PCLM) caps->canPrintPCLm = 0;
+    if (rejected & KP_FMT_PWG)  caps->canPrintPWG = 0;
+    if (rejected & KP_FMT_URF)  caps->canPrintURF = 0;
+    if (rejected & KP_FMT_PDF)  caps->canPrintPDF = 0;
+}
+
 int kp_print_document_ex(const char *ip, const char *mime,
                          const uint8_t *data, size_t len,
                          int copies, int duplex,
@@ -623,11 +525,14 @@ int kp_print_document_ex(const char *ip, const char *mime,
     }
     if (copies <= 0)
         copies = 1;
-    const char *fmt = mime && *mime ? mime : "application/pdf";
+    if (mime && *mime && strcasecmp(mime, "application/pdf")) {
+        if (err && errsz) snprintf(err, errsz, "直通仅支持 PDF");
+        return -1;
+    }
     if (kp_ipp_circuit_open(ip)) {
         if (err && errsz)
             snprintf(err, errsz, "无法连接 631（IP 服务暂不可用）");
-        return -1;
+        return KP_PRINT_CAN_FALLBACK;
     }
 
     char tmp[256] = "";
@@ -643,22 +548,30 @@ int kp_print_document_ex(const char *ip, const char *mime,
     if (!caps.canPrintPDF && !caps.canPrintPCLm && !caps.canPrintPWG &&
         !caps.canPrintURF && !caps.canPrintPCL5 && !caps.canPrintPCL6 &&
         !caps.canPrintPostScript) {
-        if (!strcasecmp(fmt, "application/pdf"))
-            caps.canPrintPDF = 1;
+        caps.canPrintPDF = 1;
+    }
+    if (!caps.canPrintPDF) {
+        unlink(tmp);
+        if (err && errsz) snprintf(err, errsz, "IPP 不支持 PDF 直通");
+        return KP_PRINT_CAN_FALLBACK;
     }
 
-    int is_pdf = !strcasecmp(fmt, "application/pdf");
     int rc = -1;
     for (int c = 0; c < copies; c++) {
         int st = -1, http_st = -1;
-        rc = ipp_print_once(ip, &caps, fmt, tmp, is_pdf, 0, 0, 0, duplex, 1,
+        rc = ipp_print_once(ip, &caps, "application/pdf", tmp, 1, 0, 0, 0, duplex, 1,
                             media, scale_mode, borderless,
                             &st, &http_st, err, errsz);
-        if (rc != 0)
+        if (rc != 0) {
+            if (c > 0) {
+                if (err && errsz) snprintf(err, errsz, "已提交 %d 份，请检查队列", c);
+                rc = -1;
+            }
             break;
+        }
     }
     unlink(tmp);
-    return rc == 0 ? 0 : -1;
+    return rc;
 }
 
 int kp_print_document(const char *ip, const char *mime,
@@ -701,69 +614,142 @@ int kp_print_pages_ex(const char *ip, uint8_t protocol, uint32_t formats,
     if (err && errsz)
         snprintf(err, errsz, "%s", last);
 
-    /* IPP 631：wprint/ipphelper 多页任务流程；熔断开启时直接跳过。 */
-    if ((protocol & KP_PORT_IPP_631) && !kp_ipp_circuit_open(ip) &&
-        ipp_can_raster(&caps)) {
-        char (*ppms)[256] = calloc((size_t)page_count, sizeof(*ppms));
-        const char **path_ptrs = calloc((size_t)page_count, sizeof(*path_ptrs));
-        if (!ppms || !path_ptrs) {
-            free(ppms);
-            free(path_ptrs);
-            if (err && errsz) snprintf(err, errsz, "内存不足");
-            return -1;
-        }
-        int wrote = 0;
-        for (int p = 0; p < page_count; p++) {
-            if (write_ppm_temp(pages[p], width, height, dpi,
-                               ppms[p], sizeof(ppms[p])) != 0)
+    /* IPP 631：wprint/ipphelper 多页任务流程（含同通道格式回退 + PDF-only 打包兜底）。 */
+    if ((protocol & KP_PORT_IPP_631) && !kp_ipp_circuit_open(ip)) {
+        printer_capabilities_t try_caps = caps;
+        ipp_apply_quirks(&try_caps, kp_quirk_rejected_mask(ip, prof.uuid));
+
+        int ipp_done = 0;
+        int ipp_fatal = 0;
+        char e[192] = "";
+
+        if (ipp_can_raster(&try_caps)) {
+            char (*ppms)[256] = calloc((size_t)page_count, sizeof(*ppms));
+            const char **path_ptrs = calloc((size_t)page_count, sizeof(*path_ptrs));
+            if (!ppms || !path_ptrs) {
+                free(ppms);
+                free(path_ptrs);
+                if (err && errsz) snprintf(err, errsz, "内存不足");
+                return -1;
+            }
+            int wrote = 0;
+            for (int p = 0; p < page_count; p++) {
+                if (write_ppm_temp(pages[p], width, height, dpi,
+                                   ppms[p], sizeof(ppms[p])) != 0)
+                    break;
+                path_ptrs[p] = ppms[p];
+                wrote++;
+            }
+            if (wrote != page_count) {
+                for (int p = 0; p < wrote; p++)
+                    unlink(ppms[p]);
+                free(ppms);
+                free(path_ptrs);
+                if (err && errsz)
+                    snprintf(err, errsz, "临时文件创建失败");
+                return -1;
+            }
+
+            while (ipp_can_raster(&try_caps)) {
+                uint32_t tried_fmt = ipp_pick_next_raster(&try_caps);
+                int st = -1, http_st = -1;
+                int rc = -1;
+                int sent = 0;
+                e[0] = '\0';
+                for (; sent < copies; sent++) {
+                    rc = ipp_print_pages_once(ip, &try_caps, "image/x-mikuprint-pixmap",
+                                              path_ptrs, page_count, 0,
+                                              width, height, dpi, duplex, color,
+                                              media, scale_mode, borderless,
+                                              &st, &http_st, e, sizeof e);
+                    if (rc != 0)
+                        break;
+                }
+                if (rc == 0) {
+                    ipp_done = 1;
+                    break;
+                }
+                if (sent) {
+                    snprintf(e, sizeof e, "已提交 %d 份，请检查队列", sent);
+                    ipp_fatal = 1;
+                    break;
+                }
+                if (rc == KP_PRINT_CAN_FALLBACK && (st == 0x040A || st == 0x0411) && tried_fmt) {
+                    kp_quirk_reject_format(ip, prof.uuid, tried_fmt);
+                    ipp_clear_format(&try_caps, tried_fmt);
+                    continue;
+                }
+                if (rc != KP_PRINT_CAN_FALLBACK) {
+                    ipp_fatal = 1;
+                }
                 break;
-            path_ptrs[p] = ppms[p];
-            wrote++;
-        }
-        if (wrote != page_count) {
-            for (int p = 0; p < wrote; p++)
+            }
+
+            for (int p = 0; p < page_count; p++)
                 unlink(ppms[p]);
             free(ppms);
             free(path_ptrs);
-            if (err && errsz)
-                snprintf(err, errsz, "临时文件创建失败");
-            return -1;
         }
 
-        int st = -1, http_st = -1;
-        char e[192] = "";
-        int rc = -1;
-        for (int c = 0; c < copies; c++) {
-            rc = ipp_print_pages_once(ip, &caps, "image/x-mikuprint-pixmap",
-                                      path_ptrs, page_count, 0,
-                                      width, height, dpi, duplex, color,
-                                      media, scale_mode, borderless,
-                                      &st, &http_st, e, sizeof e);
-            if (rc != 0)
-                break;
-        }
-        for (int p = 0; p < page_count; p++)
-            unlink(ppms[p]);
-        free(ppms);
-        free(path_ptrs);
-
-        if (rc == 0)
+        if (ipp_done)
             return 0;
 
-        /* 只在明确没送到 / 设备明确拒绝时允许降级到 9100；
-         * 已发出没回执(-2)、超时(-3)、设备忙(0x0507) 一律不换通道。 */
-        int explicit_reject = (http_st >= 400) || st == 0x040A || st == 0x0411 ||
-                              st == 0x0405;
-        int connect_fail = (st < 0 && http_st < 0);
-        int can_fallback = (rc == -1) && (explicit_reject || connect_fail) &&
+        /* PDF-only IPP（或光栅格式均被拒收且支持 PDF）：用 MuPDF 合成多页 PDF 交给 wprint plugin_pdf。 */
+        if (!ipp_fatal && try_caps.canPrintPDF && !kp_ipp_circuit_open(ip)) {
+            const char *td = getenv("TMPDIR");
+            if (!td || !*td) td = "/tmp";
+            char pdf_tmp[256];
+            snprintf(pdf_tmp, sizeof pdf_tmp, "%s/kppdf-XXXXXX", td);
+            int fd = mkstemp(pdf_tmp);
+            if (fd >= 0) {
+                close(fd);
+                char perr[192] = "";
+                if (kp_docprep_pages_to_pdf(pages, page_count, width, height, dpi,
+                                            color, media, pdf_tmp, perr, sizeof perr) == 0) {
+                    printer_capabilities_t pdf_caps = try_caps;
+                    pdf_caps.canPrintPCLm = 0;
+                    pdf_caps.canPrintPWG = 0;
+                    pdf_caps.canPrintURF = 0;
+                    pdf_caps.canPrintPDF = 1;
+                    int st = -1, http_st = -1;
+                    int rc = -1;
+                    int sent = 0;
+                    e[0] = '\0';
+                    for (; sent < copies; sent++) {
+                        rc = ipp_print_once(ip, &pdf_caps, "application/pdf", pdf_tmp, 1,
+                                            0, 0, 0, duplex, color,
+                                            media, scale_mode, borderless,
+                                            &st, &http_st, e, sizeof e);
+                        if (rc != 0)
+                            break;
+                    }
+                    unlink(pdf_tmp);
+                    if (rc == 0)
+                        return 0;
+                    if (sent) {
+                        snprintf(e, sizeof e, "已提交 %d 份，请检查队列", sent);
+                        ipp_fatal = 1;
+                    } else if (rc == KP_PRINT_CAN_FALLBACK && (st == 0x040A || st == 0x0411)) {
+                        kp_quirk_reject_format(ip, prof.uuid, KP_FMT_PDF);
+                    } else if (rc != KP_PRINT_CAN_FALLBACK) {
+                        ipp_fatal = 1;
+                    }
+                } else {
+                    unlink(pdf_tmp);
+                    snprintf(e, sizeof e, "%s", perr[0] ? perr : "PDF 打包失败");
+                }
+            }
+        }
+
+        int can_fallback = !ipp_fatal &&
                            (protocol & (KP_PORT_RAW_9100 | KP_PORT_LPD_515));
         if (!can_fallback) {
             if (err && errsz)
-                snprintf(err, errsz, "%s", e[0] ? e : "发送失败");
-            snprintf(last, sizeof last, "%s", e[0] ? e : "发送失败");
+                snprintf(err, errsz, "%s", e[0] ? e : last);
             return -1;
         }
-        snprintf(last, sizeof last, "%s", e[0] ? e : "631 失败");
+        if (e[0])
+            snprintf(last, sizeof last, "%s", e);
     }
 
     if (!(protocol & (KP_PORT_RAW_9100 | KP_PORT_LPD_515))) {
@@ -803,11 +789,21 @@ int kp_print_pages_ex(const char *ip, uint8_t protocol, uint32_t formats,
                     doc.len > 0;
         } else if (c->format == KP_FMT_URF) {
             built = urf_encode_pages(pages, page_count, width, height, dpi,
-                                     copies, color, &doc) == 0 &&
+                                     copies, duplex, color, &doc) == 0 &&
                     doc.len > 0;
         } else if (c->format == KP_FMT_PCL5) {
-            built = pcl5_encode_pages(pages, page_count, width, height, dpi,
-                                      copies, duplex, media, &doc) > 0;
+            built = kp_encode_pcl_mupdf(pages, page_count, width, height, dpi,
+                                        copies, duplex, color, media, &doc) == 0 &&
+                    doc.len > 0;
+        } else if (c->format == KP_FMT_PS) {
+            built = kp_encode_ps_mupdf(pages, page_count, width, height, dpi,
+                                       copies, color, &doc) == 0 &&
+                    doc.len > 0;
+        } else if (c->format == KP_FMT_PDF) {
+            char perr[128] = "";
+            built = kp_docprep_pages_to_pdf_buf(pages, page_count, width, height, dpi,
+                                                color, media, &doc, perr, sizeof perr) == 0 &&
+                    doc.len > 0;
         }
         if (!built) {
             snprintf(last, sizeof last, "%s 编码尚未实现",

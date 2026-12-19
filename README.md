@@ -8,7 +8,7 @@ Android 与 Linux 上的局域网打印工具。核心完全内嵌（libcups + A
 core/                     C11 核心库（libmikuprint.so / .a）
   include/mikuprint.h     公开 API（发现、探测、打印、PDF、扫描、日志）
   src/net.c               TCP、本机网段推导
-  src/scan.c              /24 上 631/9100 只读扫描 + mDNS 合并 + 增量回调 + CUPS 过滤
+  src/scan.c              /24 上 631/9100/515/80 只读扫描 + mDNS 合并 + 增量回调 + CUPS 过滤
   src/mdns.c              PTR/SRV/TXT/A 完整解析（rp/ty/pdl/UUID/note/product 等）
   src/scanner.c           eSCL / 厂商状态端点只读判定
   src/http.c              极简 HTTP（扫描与只读探测）
@@ -24,19 +24,19 @@ core/third_party/
   wprint/                 AOSP 原生打印层可移植子集 + URF 插件（Apache-2.0）
   mupdf/                  MuPDF 1.28.7 PDF 子集（AGPL-3.0）
 app/                      Flutter 界面（Android + Linux）
-tests/                    离线测试：PDF、URF/PWG/PCLm、mock IPP/Digest
+tests/                    离线测试：PDF、URF/PWG/PCLm、尺寸/多页双面、mock IPP/Digest
 ```
 
 ## 两阶段
 
-1. **扫描**（`kp_scan_lan` / `kp_scan_lan_ex`）：只连 631 / 9100 / 80，**9100 只握手不写字节**，不会让打印机吐出空白页；mDNS 只发查询。结果按 IP + UUID 合并；只暴露 631 的 Linux 桌面 CUPS 会打标并被界面默认隐藏；发现一台就通过回调增量回报一台。同网段扫描照旧，手动 IP 与已保存设备也走同一套去重。
+1. **扫描**（`kp_scan_lan` / `kp_scan_lan_ex`）：只连 631 / 9100 / 515 / 80，**9100 与 515 只握手不写字节**，不会让打印机吐出空白页；mDNS 只发查询。结果按 IP + UUID 合并；只暴露 631 的 Linux 桌面 CUPS 会打标并被界面默认隐藏；发现一台就通过回调增量回报一台。同网段扫描照旧，手动 IP 与已保存设备也走同一套去重。
 2. **探测**（`kp_probe_device` / `kp_probe_address`）：用户点选或手动输入 IP 后才做，631 与 9100 并发，取回型号、UUID、支持格式、单双面、彩色/黑白、状态原因，以及纸张/介质、纸盒、颜色模式、分辨率、份数上限等扩展能力。协议优先级 631 优先，不可用自动落 9100。
 
 ## 打印栈
 
 - **IPP**：内嵌 libcups 的 `httpConnect2` / `ippNewRequest` / `cupsSendRequest`，支持 401 Digest（空口令 guest 重试）与内存缓冲文档发送。
-- **格式**：PDF 原文件直通；光栅支持 URF（固定 600 dpi 输出）、PWG Raster、PCLm（wprint 插件编码）、PCL5/PCL6。候选链会读取 wprint 能力对象与设备自述格式，并按 IP 记住成功格式。
-- **失败语义**：连不上（-1）可换通道；请求可能已经发出但无回执（-2）立即停止，避免重复打印；`0x0507` 忙等 2 秒原地重试；`0x040A/0x0411` 与 HTTP 4xx 视为明确拒收再降级。
+- **格式**：PDF 原文件直通（带纸型、缩放与边距参数，自动双面多张拼版时合并为单个多页作业）；光栅支持 URF（固定 600 dpi 输出）、PWG Raster、PCLm（wprint 插件编码）、PCL5；PCL6 与 PostScript 尚未实现编码发送。候选链会读取 wprint 能力对象与设备自述格式，并按 IP 记住成功格式。
+- **失败语义**：只有连接前失败、631 熔断或设备明确拒收格式（`0x040A/0x0411`）才换通道/格式；请求已发出无回执（-2）、超时或 `0x0405`（-3）立即停止，不重发；`0x0507` 忙等 2 秒原地重试一次；HTTP 4xx/5xx 不自动降级。多份发送中途失败会提示已提交份数，不整批重发。
 - **扫描**：eSCL 443 → 80 → 厂商 `/Scan/Status`，发现阶段全程只读；只有用户点“扫描”后才 POST `ScanJobs`。
 
 ## 构建与离线测试
@@ -45,6 +45,7 @@ tests/                    离线测试：PDF、URF/PWG/PCLm、mock IPP/Digest
 make                       # build/libmikuprint.so / .a / build/kpcli
 python3 tests/test_pdf.py build/kpcli
 python3 tests/test_core.py build/kpcli
+python3 tests/test_print_sizing.py build/libmikuprint.so
 ./build/kpcli scan         # 扫当前 /24
 ./build/kpcli probe 192.168.1.50
 ```
@@ -101,7 +102,7 @@ flutter build apk --release \
 - [x] 内嵌 libcups IPP 能力查询与 Print-Job（401 Digest 重试）
 - [x] 内嵌 AOSP wprint 能力对象与 PWG/PCLm 插件；URF 插件注册
 - [x] 内嵌 MuPDF，PDF 原文件直通与渲染 API
-- [x] URF（灰度 + 24 位彩色，固定 600 dpi）/ PWG / PCLm / PCL5·PCL6 编码与提交
+- [x] URF（灰度 + 24 位彩色，固定 600 dpi）/ PWG / PCLm / PCL5 编码与提交
 - [x] 纸型与拼版（1 / 2 / 4 / 6 / 9 页一面）
 - [x] 扫描取图（eSCL ScanJobs，需用户点「扫描」后才发）
 - [x] Android 四 ABI core 构建 + APK 三 ABI 校验
@@ -109,8 +110,8 @@ flutter build apk --release \
 
 ## 智能降级
 
-- 协议：631 可用就优先 631（有状态回执），否则落 9100。631 明确拒收（格式不支持、忙、4xx）时自动换 9100 重发；无回执（-2）不换，免得作业已收下又发一遍。
-- 格式：IPP 给了实测清单就用它；只有 9100 时才按 `pdl=` / 型号推断，最后兜底 PCL6。
+- 协议：631 可用就优先 631（有状态回执），否则落 9100/515 备用通道。只有连接前失败或设备明确拒收格式（`0x040A/0x0411`）才自动换通道；无回执、超时或 `0x0405` 不换，免得作业已收下又发一遍。
+- 格式：IPP 给了实测清单就用它；只有 9100/515 时才按 `pdl=` / CMD / 型号推断（可编码 PWG Raster / URF / PCL5）。
 - 扫描：443 eSCL → 80 eSCL → 80 `/Scan/Status` → 443 `/Scan/Status`；全无则不计扫描。
 - 命名：mDNS 实例名 → IPP 型号 → 9100 PJL 型号 → 都拿不到就显示「未命名设备」。
 

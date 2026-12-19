@@ -273,6 +273,7 @@ typedef _LpdRegDart = void Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _MdnsLpdNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Int32, Int32);
 typedef _MdnsLpdDart = int Function(Pointer<Utf8>, Pointer<Utf8>, int, int);
 
+typedef DocumentResult = ({String? error, bool canFallback});
 typedef ScanBeginResult = ({String job, String error});
 typedef ScanPageResult = ({int rc, String path, String error});
 
@@ -281,6 +282,7 @@ class MikuPrintCore {
   late final _ScanDart _scan;
   late final _ScanExDart _scanEx;
   late final _ProbeDart _probe;
+  late final _ProbeDart _refresh;
   late final _ProbeAddrDart _probeAddress;
   late final _IppDart _probeIpp;
   late final _RawDart _probeRaw;
@@ -302,6 +304,7 @@ class MikuPrintCore {
     _scan = _lib.lookupFunction<_ScanNative, _ScanDart>('kp_scan_lan');
     _scanEx = _lib.lookupFunction<_ScanExNative, _ScanExDart>('kp_scan_lan_ex');
     _probe = _lib.lookupFunction<_ProbeNative, _ProbeDart>('kp_probe_device');
+    _refresh = _lib.lookupFunction<_ProbeNative, _ProbeDart>('kp_refresh_device');
     _probeAddress = _lib.lookupFunction<_ProbeAddrNative, _ProbeAddrDart>('kp_probe_address');
     _probeIpp = _lib.lookupFunction<_IppNative, _IppDart>('kp_probe_ipp');
     _probeRaw = _lib.lookupFunction<_RawNative, _RawDart>('kp_probe_raw');
@@ -540,7 +543,7 @@ class MikuPrintCore {
     });
   }
 
-  PrinterProfile? probeSync(DiscoveredDevice dev, {int timeoutMs = 4000}) {
+  PrinterProfile? probeSync(DiscoveredDevice dev, {int timeoutMs = 4000, bool refresh = false}) {
     final d = calloc<_DiscoveredDevice>();
     final p = calloc<_DeviceProfile>();
     try {
@@ -557,7 +560,7 @@ class MikuPrintCore {
       d.ref.openPorts = dev.openPorts;
       d.ref.scanProtocols = dev.scanProtocols;
 
-      final rc = _probe(d, timeoutMs, p);
+      final rc = (refresh ? _refresh : _probe)(d, timeoutMs, p);
       if (rc != 0) return null;
       return _profileFromNative(p.ref);
     } finally {
@@ -593,11 +596,12 @@ class MikuPrintCore {
   static Future<PrinterProfile?> probeInBackground(
     DiscoveredDevice dev, {
     int timeoutMs = 4000,
+    bool refresh = false,
   }) {
     return Isolate.run(() {
       final core = MikuPrintCore.tryLoad();
       if (core == null) return null;
-      return core.probeSync(dev, timeoutMs: timeoutMs);
+      return core.probeSync(dev, timeoutMs: timeoutMs, refresh: refresh);
     });
   }
 
@@ -929,7 +933,7 @@ class MikuPrintCore {
     final buf = calloc<Uint8>(data.length);
     try {
       buf.asTypedList(data.length).setAll(0, data);
-      return printDocumentAt(
+      final result = printDocumentAt(
         buf.address,
         data.length,
         ip: ip,
@@ -940,12 +944,13 @@ class MikuPrintCore {
         scaleMode: scaleMode,
         borderless: borderless,
       );
+      return result.error;
     } finally {
       calloc.free(buf);
     }
   }
 
-  static Future<String?> printDocumentInBackground({
+  static Future<DocumentResult> printDocumentInBackground({
     required String ip,
     required String mime,
     required Uint8List data,
@@ -961,7 +966,7 @@ class MikuPrintCore {
       final addr = buf.address;
       return await Isolate.run(() {
         final core = MikuPrintCore.tryLoad();
-        if (core == null) return '打印组件加载失败';
+        if (core == null) return (error: '打印组件加载失败', canFallback: false);
         return core.printDocumentAt(
           addr,
           data.length,
@@ -980,7 +985,7 @@ class MikuPrintCore {
   }
 
   /// 从调用方已分配好的文档缓冲发一次；不释放 addr。
-  String? printDocumentAt(
+  DocumentResult printDocumentAt(
     int addr,
     int len, {
     required String ip,
@@ -1009,9 +1014,10 @@ class MikuPrintCore {
         err.cast<Utf8>(),
         256,
       );
-      if (rc == 0) return null;
+      if (rc == 0) return (error: null, canFallback: false);
+      const kpPrintCanFallback = -4;
       final msg = _strAt(err, 256);
-      return msg.isEmpty ? '发送失败' : msg;
+      return (error: msg.isEmpty ? '发送失败' : msg, canFallback: rc == kpPrintCanFallback);
     } finally {
       calloc.free(ipn);
       calloc.free(mimen);

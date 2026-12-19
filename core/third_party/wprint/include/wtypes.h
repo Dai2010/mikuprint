@@ -38,7 +38,9 @@ typedef enum {
     CORRUPT = -3,
 
     /* Request failed because unexpected ssl certificate received */
-    BAD_CERTIFICATE = -4
+    BAD_CERTIFICATE = -4,
+    WPRINT_CAPS_TRANSPORT_ERROR = -5,
+    WPRINT_CAPS_PATH_NOT_FOUND = -6
 } status_t;
 
 #define ARRAY_SIZE(X) (sizeof(X)/sizeof(X[0]))

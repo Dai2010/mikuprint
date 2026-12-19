@@ -20,6 +20,7 @@ typedef struct {
     uint32_t ip;
     int      port;
     int      slot;   /* host number - 1 */
+    uint8_t  mask;
 } kp_target_t;
 
 static void merge_into(kp_discovered_device_t *dst,
@@ -42,6 +43,8 @@ static void merge_into(kp_discovered_device_t *dst,
     if (!dst->mdns_adminurl[0] && src->mdns_adminurl[0])
         snprintf(dst->mdns_adminurl, sizeof dst->mdns_adminurl, "%s",
                  src->mdns_adminurl);
+    if (!dst->lpd_queue[0] && src->lpd_queue[0])
+        snprintf(dst->lpd_queue, sizeof dst->lpd_queue, "%s", src->lpd_queue);
     dst->open_ports |= src->open_ports;
     dst->scan_protocols |= src->scan_protocols;
     dst->is_cups |= src->is_cups;
@@ -69,10 +72,7 @@ static void scan_window(kp_target_t *t, int cnt, int timeout_ms,
         sa.sin_addr.s_addr = htonl(t[i].ip);
 
         if (connect(fd, (struct sockaddr *)&sa, sizeof sa) == 0) {
-            slots[t[i].slot].open_ports |=
-                (t[i].port == 631) ? KP_PORT_IPP_631
-                : (t[i].port == 9100) ? KP_PORT_RAW_9100
-                                      : KP_PORT_HTTP;
+            slots[t[i].slot].open_ports |= t[i].mask;
             close(fd);
             continue;
         }
@@ -105,10 +105,7 @@ static void scan_window(kp_target_t *t, int cnt, int timeout_ms,
             int err = 0;
             socklen_t el = sizeof err;
             if (getsockopt(fds[k].fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0)
-                slots[t[idx[k]].slot].open_ports |=
-                    (t[idx[k]].port == 631) ? KP_PORT_IPP_631
-                    : (t[idx[k]].port == 9100) ? KP_PORT_RAW_9100
-                                               : KP_PORT_HTTP;
+                slots[t[idx[k]].slot].open_ports |= t[idx[k]].mask;
             close(fds[k].fd);
             fds[k].fd = -1;
             remaining--;
@@ -165,7 +162,12 @@ int kp_scan_lan_ex(const char *subnet, int timeout_ms,
     int capacity = KP_HOSTS + KP_MDNS_EXTRA;
     kp_discovered_device_t *slots = calloc((size_t)capacity, sizeof *slots);
     kp_discovered_device_t *mdns = calloc(KP_MDNS_EXTRA, sizeof *mdns);
-    kp_target_t *targets = calloc(KP_HOSTS * 3, sizeof *targets);
+    const struct { int port; uint8_t mask; } ports[] = {
+        {631, KP_PORT_IPP_631}, {9100, KP_PORT_RAW_9100},
+        {515, KP_PORT_LPD_515}, {80, KP_PORT_HTTP}
+    };
+    size_t nports = sizeof ports / sizeof ports[0];
+    kp_target_t *targets = calloc(KP_HOSTS * nports, sizeof *targets);
     if (!slots || !mdns || !targets) {
         free(slots);
         free(mdns);
@@ -198,9 +200,9 @@ int kp_scan_lan_ex(const char *subnet, int timeout_ms,
 
     int nt = 0;
     for (int h = 1; h <= KP_HOSTS; h++) {
-        targets[nt++] = (kp_target_t){net | (uint32_t)h, 631, h - 1};
-        targets[nt++] = (kp_target_t){net | (uint32_t)h, 9100, h - 1};
-        targets[nt++] = (kp_target_t){net | (uint32_t)h, 80, h - 1};
+        for (size_t i = 0; i < nports; i++)
+            targets[nt++] = (kp_target_t){net | (uint32_t)h, ports[i].port,
+                                         h - 1, ports[i].mask};
     }
 
     for (int b = 0; b < nt; b += KP_WINDOW) {
@@ -217,7 +219,8 @@ int kp_scan_lan_ex(const char *subnet, int timeout_ms,
         if (kept >= max)
             break;
 
-        int printerish = slots[i].open_ports & (KP_PORT_IPP_631 | KP_PORT_RAW_9100);
+        int printerish = slots[i].open_ports &
+            (KP_PORT_IPP_631 | KP_PORT_RAW_9100 | KP_PORT_LPD_515);
         /* 有打印端口给足时间；只有 80 的多半是网页设备，缩短超时。 */
         uint8_t sc = kp_scanner_probe(slots[i].ip, printerish ? 900 : 600);
         slots[i].scan_protocols |= sc;
@@ -225,7 +228,7 @@ int kp_scan_lan_ex(const char *subnet, int timeout_ms,
             continue; /* 既不能打印也不能扫描，丢掉 */
 
         if ((slots[i].open_ports & KP_PORT_IPP_631) &&
-            !(slots[i].open_ports & KP_PORT_RAW_9100) &&
+            !(slots[i].open_ports & (KP_PORT_RAW_9100 | KP_PORT_LPD_515)) &&
             detect_cups(slots[i].ip, 700))
             slots[i].is_cups = 1;
 
