@@ -24,6 +24,9 @@ extern int g_API_version;
 typedef struct {
     const ifc_print_job_t *print_ifc;
     int color;
+    int duplex;
+    int page_count;
+    kp_buf_t pages;  /* 每页 32 字节页头 + RLE，不含 UNIRAST 文件头 */
 } plugin_data_t;
 
 static const char *_mime_types[] = {
@@ -49,11 +52,19 @@ static int _start_job(wJob_t job_handle, const ifc_wprint_t *wprint_ifc_p,
     (void) job_handle;
     (void) wprint_ifc_p;
     if (job_params == NULL || print_job_ifc_p == NULL) return ERROR;
-    priv = (plugin_data_t *) malloc(sizeof(plugin_data_t));
+    priv = (plugin_data_t *) calloc(1, sizeof(plugin_data_t));
     if (priv == NULL) return ERROR;
     priv->print_ifc = print_job_ifc_p;
     priv->color = job_params->color_space != COLOR_SPACE_MONO;
+    priv->duplex = job_params->duplex != DUPLEX_MODE_NONE;
     job_params->plugin_data = priv;
+    return OK;
+}
+
+static int _queue_page(plugin_data_t *priv, const kp_buf_t *out) {
+    if (out->len <= 12) return ERROR;
+    if (kp_buf_add(&priv->pages, out->p + 12, out->len - 12) != 0) return ERROR;
+    priv->page_count++;
     return OK;
 }
 
@@ -85,9 +96,9 @@ static int _print_pixmap(plugin_data_t *priv, const char *pathname) {
     fclose(f);
     kp_buf_t out = {0};
     int result = ERROR;
-    if (kp_urf_encode_rgb(rgb, (int) w, (int) h, dpi, priv->color, &out) == 0 && out.len > 0 &&
-        priv->print_ifc->send_data(priv->print_ifc, out.p, (int) out.len) == (int) out.len)
-        result = OK;
+    if (kp_urf_encode_rgb_ex(rgb, (int) w, (int) h, dpi, priv->color,
+                             priv->duplex, &out) == 0)
+        result = _queue_page(priv, &out);
     kp_buf_free(&out);
     free(rgb);
     return result;
@@ -123,13 +134,12 @@ static int _print_page(wprint_job_params_t *job_params, const char *mime_type,
         LOGE("render pdf page failed: %s", err);
         goto done;
     }
-    if (kp_urf_encode_rgb(rgb, w, h, dpi, color, &out) != 0 || out.len == 0) {
+    if (kp_urf_encode_rgb_ex(rgb, w, h, dpi, color, priv->duplex, &out) != 0) {
         LOGE("encode urf failed");
         goto done;
     }
-    if (priv->print_ifc->send_data(priv->print_ifc, out.p, (int) out.len) !=
-            (int) out.len) {
-        LOGE("send urf failed");
+    if (_queue_page(priv, &out) != OK) {
+        LOGE("queue urf page failed");
         goto done;
     }
     result = OK;
@@ -142,11 +152,31 @@ done:
 }
 
 static int _end_job(wprint_job_params_t *job_params) {
-    if (job_params != NULL && job_params->plugin_data != NULL) {
-        free(job_params->plugin_data);
-        job_params->plugin_data = NULL;
+    if (job_params == NULL || job_params->plugin_data == NULL) return OK;
+    plugin_data_t *priv = (plugin_data_t *) job_params->plugin_data;
+    job_params->plugin_data = NULL;
+    int result = OK;
+    if (priv->page_count > 0 && priv->print_ifc != NULL) {
+        uint8_t fh[12];
+        uint32_t pages = (uint32_t) priv->page_count;
+        memcpy(fh, "UNIRAST", 7);
+        fh[7] = 0;
+        fh[8] = (uint8_t) (pages >> 24);
+        fh[9] = (uint8_t) (pages >> 16);
+        fh[10] = (uint8_t) (pages >> 8);
+        fh[11] = (uint8_t) pages;
+        if (priv->print_ifc->send_data(priv->print_ifc, (const char *) fh, sizeof fh) !=
+                        (int) sizeof fh ||
+                (priv->pages.len > 0 &&
+                        priv->print_ifc->send_data(priv->print_ifc, priv->pages.p,
+                                priv->pages.len) != (int) priv->pages.len)) {
+            LOGE("send urf job failed");
+            result = ERROR;
+        }
     }
-    return OK;
+    kp_buf_free(&priv->pages);
+    free(priv);
+    return result;
 }
 
 wprint_plugin_t *libwprintplugin_urf_reg(void) {

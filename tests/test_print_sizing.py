@@ -131,6 +131,12 @@ class MockIppServer:
                     attrs += ipp_attr(0x45, "job-uri", f"ipp://127.0.0.1:{parent.port}/jobs/42".encode())
                     attrs += ipp_int(0x23, "job-state", 9)  # completed
                     resp = build_ipp_response(req_id, 0x0000, bytes(attrs))
+                elif op_id == 0x000A:  # Get-Jobs
+                    attrs = bytearray()
+                    attrs += b"\x02"
+                    attrs += ipp_int(0x21, "job-id", 42)
+                    attrs += ipp_int(0x23, "job-state", 9)
+                    resp = build_ipp_response(req_id, 0x0000, bytes(attrs))
                 elif op_id == 0x0009:  # Get-Job-Attributes
                     attrs = bytearray()
                     attrs += b"\x02"
@@ -257,6 +263,7 @@ def main():
 
     KP_PORT_IPP_631 = 1 << 0
     KP_PORT_RAW_9100 = 1 << 1
+    KP_FMT_URF = 1 << 0
     KP_FMT_PWG = 1 << 1
     KP_FMT_PCL5 = 1 << 5
 
@@ -414,6 +421,64 @@ def main():
         assert ff_count == 2, f"Expected 2 form feeds, got {ff_count}"
         assert stream.count(b"\x1bE") == 2, "Expected ESC E only at job start and job end"
         print("Test 5 (PCL5 Letter code + origin + 2-page duplex): OK")
+    finally:
+        raw.stop()
+
+    # ---- Test 6: multi-page URF over IPP has one UNIRAST header ----
+    srv = MockIppServer(resolutions=(600,), formats=(b"image/urf",),
+                        media_supported=(b"iso_a4_210x297mm",), duplex=True)
+    srv.start()
+    try:
+        os.environ["KP_IPP_PORT"] = str(srv.port)
+        prof_buf = ctypes.create_string_buffer(8192)
+        assert lib.kp_probe_ipp(b"127.0.0.1", 3000, prof_buf) == 0
+        p1 = make_test_rgba(2480, 3508)
+        p2 = make_test_rgba(2480, 3508)
+        arr = (ctypes.c_void_p * 2)(ctypes.addressof(p1), ctypes.addressof(p2))
+        err = ctypes.create_string_buffer(256)
+        rc = lib.kp_print_pages_ex(
+            b"127.0.0.1", KP_PORT_IPP_631, KP_FMT_URF,
+            arr, 2, 2480, 3508, 300,
+            1, 1, 0,
+            b"iso_a4_210x297mm", 0, 0,
+            err, len(err),
+        )
+        assert rc == 0, f"Test 6 IPP URF failed: {err.value.decode()}"
+        doc = srv.documents[0]
+        assert doc.count(b"UNIRAST") == 1, \
+            f"Expected 1 UNIRAST header, got {doc.count(b'UNIRAST')}"
+        idx = doc.find(b"UNIRAST")
+        assert idx >= 0 and struct.unpack(">I", doc[idx + 8:idx + 12])[0] == 2, \
+            "Expected 2 URF pages"
+        assert doc[idx + 12 + 2] == 1, "Missing URF duplex page flag"
+        print("Test 6 (multi-page URF IPP single header + duplex): OK")
+    finally:
+        srv.stop()
+
+    # ---- Test 7: multi-page raw URF keeps duplex flag and single header ----
+    raw = MockRawServer()
+    try:
+        os.environ["KP_RAW_PORT"] = str(raw.port)
+        p1 = make_test_rgba(2480, 3508)
+        p2 = make_test_rgba(2480, 3508)
+        arr = (ctypes.c_void_p * 2)(ctypes.addressof(p1), ctypes.addressof(p2))
+        err = ctypes.create_string_buffer(256)
+        rc = lib.kp_print_pages_ex(
+            b"127.0.0.1", KP_PORT_RAW_9100, KP_FMT_URF,
+            arr, 2, 2480, 3508, 300,
+            1, 1, 0,
+            b"iso_a4_210x297mm", 0, 0,
+            err, len(err),
+        )
+        assert rc == 0, f"Test 7 raw URF failed: {err.value.decode()}"
+        time.sleep(0.1)
+        assert len(raw.received) == 1
+        stream = raw.received[0]
+        assert stream.count(b"UNIRAST") == 1, "Duplicate UNIRAST headers in raw URF"
+        idx = stream.find(b"UNIRAST")
+        assert struct.unpack(">I", stream[idx + 8:idx + 12])[0] == 2
+        assert stream[idx + 12 + 2] == 1, "Missing raw URF duplex page flag"
+        print("Test 7 (multi-page URF raw single header + duplex): OK")
     finally:
         raw.stop()
 

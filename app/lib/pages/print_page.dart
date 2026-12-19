@@ -88,9 +88,8 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
       if (!mounted) return;
       final color =
           widget.printer.color == ColorCapability.color ? s.color : ColorMode.mono;
-      final paper = s.paper.supportedBy(widget.printer.mediaSizes)
-          ? s.paper
-          : PaperSize.a4;
+      final p = widget.printer;
+      final paper = s.paper.forPrinter(p.mediaSizes, p.mediaDefault) ?? s.paper;
       setState(() => _opts = _opts.copyWith(paper: paper, color: color));
     });
   }
@@ -365,7 +364,15 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
         'state=${p.state} (${p.runState})');
 
     try {
-      if (_passthroughEligible(pages) && await _sendOriginalPdf()) return;
+      if (!_opts.paper.supportedBy(p.mediaSizes) ||
+          _opts.paper.forPrinter(p.mediaSizes, p.mediaDefault) == null) {
+        throw Exception('当前纸型不受支持');
+      }
+      final auto = _opts.sides == SidesMode.autoDuplex;
+      if (auto && p.duplex != DuplexCapability.supported) {
+        throw Exception('设备不支持自动双面');
+      }
+      if (_passthroughEligible(pages, _opts) && await _sendOriginalPdf()) return;
       await _sendRaster(pages);
       await PrintTrace.log('完成 总耗时=${clock.elapsedMilliseconds}ms');
     } catch (e, st) {
@@ -396,19 +403,19 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
 
   /// PDF 直通的条件：设备自述收 PDF、一面一页、全选、每页物理尺寸与所选纸型一致，
   /// 非铺满裁切模式，且不是「彩色机上强制黑白」—— 原文件没法替用户改色改版。
-  bool _passthroughEligible(List<int> pages) {
+  bool _passthroughEligible(List<int> pages, PrintOptions options) {
     final p = widget.printer;
     final doc = _doc;
     if (_isImage || doc == null) return false;
     if ((p.usableProtocols & PortMask.ipp631) == 0) return false;
     if (!p.formats.contains('PDF')) return false;
-    if (_opts.pagesPerSheet != 1) return false;
-    if (_opts.sides == SidesMode.manualDuplex) return false;
-    if (_opts.scaleMode == ScaleMode.fill) return false;
+    if (options.pagesPerSheet != 1) return false;
+    if (options.sides == SidesMode.manualDuplex) return false;
+    if (options.scaleMode == ScaleMode.fill) return false;
     if (pages.length != _pageCount) return false;
-    if (_opts.color == ColorMode.mono && p.color == ColorCapability.color) return false;
+    if (options.color == ColorMode.mono && p.color == ColorCapability.color) return false;
     for (final pg in doc.pages) {
-      if (!_opts.paper.matchesPdfSize(pg.width, pg.height)) return false;
+      if (!options.paper.matchesPdfSize(pg.width, pg.height)) return false;
     }
     return true;
   }
@@ -427,7 +434,7 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
         'media=${_opts.paper.ippMediaName} scale=${_opts.scaleMode.name} '
         'borderless=${_opts.isBorderless} copies=${_opts.copies}');
     final clock = Stopwatch()..start();
-    final err = await MikuPrintCore.printDocumentInBackground(
+    final result = await MikuPrintCore.printDocumentInBackground(
       ip: widget.printer.ip,
       mime: 'application/pdf',
       data: bytes,
@@ -437,26 +444,15 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
       scaleMode: _opts.nativeScaleMode,
       borderless: _opts.isBorderless,
     );
+    final err = result.error;
     await PrintTrace.log('直通返回 err=${err ?? "-"} ${clock.elapsedMilliseconds}ms');
     if (err == null) {
       await PrintTrace.log('直通完成');
       if (mounted) _markSent();
       return true;
     }
-    // 核心把 0x040A / 0x0411 译成「设备不接受 …」，说明这机器不解析 PDF。
-    if (_rejectedBeforeJob(err)) return false;
+    if (result.canFallback) return false;
     throw Exception(err);
-  }
-
-  /// 只有设备「明确拒收」才允许退回光栅再走 9100 —— 那种情况作业没被收下。
-  /// 超时、断流不在此列：作业可能已经进了队列，再发一次就是重复打印。
-  bool _rejectedBeforeJob(String err) {
-    if (err.contains('不接受')) return true; // 0x040A / 0x0411
-    if (err.contains('设备忙')) return true; // 0x0507
-    if (err.startsWith('IPP 状态 0x04')) return true;
-    if (err.startsWith('HTTP 4')) return true; // 401 / 404 / 413 …
-    if (err.startsWith('无法连接')) return true; // 一个字节都没发出去
-    return false;
   }
 
   Future<void> _sendRaster(List<int> pages) async {

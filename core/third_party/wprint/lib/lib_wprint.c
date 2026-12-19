@@ -857,6 +857,7 @@ static void *_job_thread(void *param) {
             break;
         }
 
+        memset(&page, 0, sizeof page);
         job_handle = msg.job_id;
 
         //  check if this is a valid job_handle that is still active
@@ -1008,7 +1009,8 @@ static void *_job_thread(void *param) {
                     // Do not call start_job unless validate_job returned OK
                     if ((job_result == OK) && (jq->print_ifc->start_job != NULL) &&
                             (strcmp(jq->job_params.print_format, PRINT_FORMAT_PDF) != 0)) {
-                        jq->print_ifc->start_job(jq->print_ifc, &jq->job_params, &printer_caps);
+                        job_result = jq->print_ifc->start_job(jq->print_ifc, &jq->job_params,
+                                &printer_caps);
                     }
                 }
 
@@ -1038,7 +1040,9 @@ static void *_job_thread(void *param) {
                     bool pdf_printed = false;
                     if (jq->print_ifc->start_job != NULL &&
                             (strcmp(jq->job_params.print_format, PRINT_FORMAT_PDF) == 0)) {
-                        jq->print_ifc->start_job(jq->print_ifc, &jq->job_params, &printer_caps);
+                        job_result = jq->print_ifc->start_job(jq->print_ifc, &jq->job_params,
+                                &printer_caps);
+                        if (job_result != OK) break;
                     }
 
                     per_copy_page_num = 0;
@@ -1230,12 +1234,6 @@ static void *_job_thread(void *param) {
                     _unlock();
                     job_result = jq->plugin->print_page(&(jq->job_params), jq->mime_type,
                             jq->pathname);
-
-                    if ((jq->job_params.duplex != DUPLEX_MODE_NONE)
-                            && (jq->plugin->print_blank_page != NULL)) {
-                        jq->plugin->print_blank_page(job_handle,
-                                &(jq->job_params), jq->mime_type, page.filename);
-                    }
 
                     _lock();
                     jq->job_params.page_printing = false;
@@ -1539,22 +1537,24 @@ static bool int_array_contains(const int *array, int length, int value) {
 static void _validate_supported_media_sizes(printer_capabilities_t *printer_cap) {
     if (printer_cap == NULL) return;
 
-    if (printer_cap->numSupportedMediaSizes == 0) {
-        unsigned int i = 0;
-        printer_cap->supportedMediaSizes[i++] = ISO_A4;
-        printer_cap->supportedMediaSizes[i++] = US_LETTER;
-        printer_cap->supportedMediaSizes[i++] = INDEX_CARD_4X6;
-        printer_cap->supportedMediaSizes[i++] = INDEX_CARD_5X7;
-        printer_cap->numSupportedMediaSizes = i;
-    } else {
-        unsigned int read, write;
-        for (read = write = 0; read < printer_cap->numSupportedMediaSizes; read++) {
-            if (is_supported(printer_cap->supportedMediaSizes[read])) {
-                printer_cap->supportedMediaSizes[write++] =
-                        printer_cap->supportedMediaSizes[read];
-            }
-        }
-        printer_cap->numSupportedMediaSizes = write;
+    media_size_t preferred;
+    bool has_default = ipp_find_media_size(printer_cap->mediaDefault, &preferred) >= 0;
+    unsigned int count = 0;
+    bool found = false;
+    for (unsigned int i = 0; i < printer_cap->numSupportedMediaSizes; i++) {
+        media_size_t size = printer_cap->supportedMediaSizes[i];
+        if (!is_supported(size)) continue;
+        unsigned int j = 0;
+        while (j < count && printer_cap->supportedMediaSizes[j] != size) j++;
+        if (j < count) continue;
+        if (has_default && size == preferred) found = true;
+        printer_cap->supportedMediaSizes[count++] = size;
+    }
+    printer_cap->numSupportedMediaSizes = count;
+    if (count && !found) {
+        strlcpy(printer_cap->mediaDefault,
+                mapDFMediaToIPPKeyword(printer_cap->supportedMediaSizes[0]),
+                sizeof(printer_cap->mediaDefault));
     }
 }
 
@@ -1819,7 +1819,16 @@ status_t wprintGetFinalJobParams(wprint_job_params_t *job_params,
         }
 
         if (i >= printer_cap->numSupportedMediaSizes) {
-            job_params->media_size = ISO_A4;
+            media_size_t preferred;
+            job_params->media_size = printer_cap->supportedMediaSizes[0];
+            if (ipp_find_media_size(printer_cap->mediaDefault, &preferred) >= 0) {
+                for (i = 0; i < printer_cap->numSupportedMediaSizes; i++) {
+                    if (printer_cap->supportedMediaSizes[i] == preferred) {
+                        job_params->media_size = preferred;
+                        break;
+                    }
+                }
+            }
             job_params->media_tray = TRAY_SRC_AUTO_SELECT;
         }
     }

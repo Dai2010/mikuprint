@@ -23,13 +23,9 @@ void kp_cap_merge_formats(kp_device_profile_t *p, uint32_t formats, uint8_t sour
 {
     if (!p || !formats)
         return;
-    if (source < p->format_source)
-        return;
+    p->supported_formats |= formats;
     if (source > p->format_source)
-        p->supported_formats = formats;
-    else
-        p->supported_formats |= formats;
-    p->format_source = source;
+        p->format_source = source;
 }
 
 void kp_cap_derive_flags(kp_device_profile_t *p)
@@ -63,7 +59,10 @@ void kp_cap_profile_merge(kp_device_profile_t *dst,
     merge_str(dst->name, sizeof dst->name, src->name);
     merge_str(dst->model, sizeof dst->model, src->model);
     merge_str(dst->uuid, sizeof dst->uuid, src->uuid);
-    merge_str(dst->ipp_path, sizeof dst->ipp_path, src->ipp_path);
+    if (src->ipp_path[0] && (!dst->ipp_path[0] || source >= dst->rp_source)) {
+        snprintf(dst->ipp_path, sizeof dst->ipp_path, "%s", src->ipp_path);
+        dst->rp_source = source;
+    }
     merge_str(dst->mdns_pdl, sizeof dst->mdns_pdl, src->mdns_pdl);
     merge_str(dst->fail_reason, sizeof dst->fail_reason, src->fail_reason);
     dst->open_ports |= src->open_ports;

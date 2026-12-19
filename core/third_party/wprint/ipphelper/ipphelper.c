@@ -1247,7 +1247,7 @@ void parse_printerAttributes(ipp_t *response, printer_capabilities_t *capabiliti
     }
 
     if ((attrptr = ippFindAttribute(response, "media-default", IPP_TAG_KEYWORD)) != NULL
-         && strlen(capabilities->mediaDefault) <= 0) {
+            && ippGetString(attrptr, 0, NULL) && *ippGetString(attrptr, 0, NULL)) {
         strlcpy(capabilities->mediaDefault, ippGetString(attrptr, 0, NULL),
                 sizeof(capabilities->mediaDefault));
     }
@@ -1812,7 +1812,7 @@ http_t *ipp_cups_connect(const wprint_connect_info_t *connect_info, char *printe
                 HTTP_ENCRYPTION_IF_REQUESTED, 1, HTTP_TIMEOUT_MILLIS, NULL);
     }
 
-    httpSetTimeout(curl_http, (double)connect_info->timeout / 1000, NULL, 0);
+    if (curl_http) httpSetTimeout(curl_http, (double)connect_info->timeout / 1000, NULL, 0);
     httpAssembleURIf(HTTP_URI_CODING_ALL, printer_uri, uriLength, connect_info->uri_scheme, NULL,
             connect_info->printer_addr, ippPortNumber, "%s", uri_path);
 

@@ -20,8 +20,9 @@ TEST_RAW_PORT = 19100
 TEST_LPD_PORT = 19515
 
 
-def run(*args, timeout=30):
+def run(*args, timeout=30, **options):
     env = os.environ.copy()
+    env.update(options)
     env["KP_IPP_PORT"] = str(TEST_IPP_PORT)
     env["KP_RAW_PORT"] = str(TEST_RAW_PORT)
     env["KP_LPD_PORT"] = str(TEST_LPD_PORT)
@@ -121,6 +122,9 @@ class MockState:
     http_fail = 0
     drop_print_response = False
     job_polls = 0
+    attrs = None
+    probe_errors = {}
+    print_count = 0
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -190,7 +194,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         reqid = body[4:8]
         opcode = struct.unpack(">H", body[2:4])[0]
         if opcode == 0x000B:  # Get-Printer-Attributes
-            resp = ipp_msg(0x0000, reqid, printer_attrs(), group=b"\x04", ver=ver)
+            if self.path in MockState.probe_errors:
+                self.send_response(MockState.probe_errors[self.path])
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+            attrs = printer_attrs() if MockState.attrs is None else MockState.attrs
+            resp = ipp_msg(0x0000, reqid, attrs, group=b"\x04", ver=ver)
             self.send_response(200)
             self.send_header("Content-Type", "application/ipp")
             if MockState.chunked_probe:
@@ -223,6 +234,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if opcode == 0x0002:  # Print-Job
+            MockState.print_count += 1
             if MockState.http_fail:
                 self.send_response(MockState.http_fail)
                 self.send_header("Content-Length", "0")
@@ -278,6 +290,7 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 class RawState:
     reply = True
+    cmd = b""
     connections = []
     requests = []
 
@@ -301,7 +314,7 @@ class RawHandler(socketserver.BaseRequestHandler):
                     b'@PJL INFO STATUS\r\nCODE=10001\r\n'
                     b'DISPLAY="Ready"\r\nONLINE=TRUE\r\n\x1b%-12345X\r\n')
             try:
-                self.request.sendall(resp)
+                self.request.sendall(resp + RawState.cmd)
             except OSError:
                 pass
 
@@ -405,6 +418,21 @@ def check_raw_pdl_merge(tmp):
         assert "formats   : PWG" in out, out
         assert "flags     : pdf=0 pclm=0 pwg=1 urf=0 pcl5=0 pcl6=0 ps=0" in out, out
 
+        RawState.cmd = b"CMD:PCL5E, PS ;"
+        r = run("probe-dev", "127.0.0.1", "9100",
+                "application/PCLm, image/urf,application/notpdf,application/pclxl-extra")
+        RawState.cmd = b""
+        assert "formats   : URF,PCLm,PCL5,PS" in r.stdout, r.stdout
+        r = run("probe-dev", "127.0.0.1", "515", "application/vnd.hp-pclxl", "", "queue1")
+        assert "usable    : LPD(515)" in r.stdout and "formats   : PCL6" in r.stdout, r.stdout
+        assert "lpd-queue : queue1" in r.stdout, r.stdout
+        r = run("testpage", "127.0.0.1", "pcl", "50", "raw", "duplex")
+        assert r.returncode == 0, r.stdout + r.stderr
+        time.sleep(0.1)
+        stream = RawState.requests[-1]
+        assert b"\x1bE" in stream and b"\x1b&l1S" in stream, stream[:160]
+        assert stream.index(b"\x1bE") < stream.index(b"\x1b&l1S"), stream[:160]
+
         # 设备未声明任何格式时，不连接 9100、不发猜测作业。
         RawState.connections.clear()
         RawState.requests.clear()
@@ -460,6 +488,82 @@ def check_encode(tmp):
     assert r.returncode == 0, r.stdout + r.stderr
     data = open(p, "rb").read()
     assert b"/MediaBox [ 0 0 298 420 ]" in data[:20000], data[:2000]
+
+
+def check_probe_paths():
+    MockState.require_digest = False
+    MockState.probe_errors = {"/stale": 404, "/ipp/print": 404}
+    MockState.requests.clear()
+    r = run("probe-dev", "127.0.0.1", "631", "application/vnd.hp-pcl", "stale")
+    assert "ipp-path  : /ipp\n" in r.stdout and "pcl5=1" in r.stdout, r.stdout
+    assert [x[0] for x in MockState.requests] == ["/stale", "/ipp/print", "/ipp"]
+    MockState.requests.clear()
+    r = run("circuit-probe", "127.0.0.1", "1500")
+    assert [x[0] for x in MockState.requests] == ["/ipp/print", "/ipp", "/ipp"], r.stdout
+    for code in (401, 403):
+        MockState.probe_errors = {"/ipp/print": code}
+        MockState.requests.clear()
+        r = run("circuit-probe", "127.0.0.1", "1500")
+        paths = [x[0] for x in MockState.requests]
+        assert len(paths) >= 2 and set(paths) == {"/ipp/print"}, (paths, r.stdout)
+    MockState.probe_errors = {}
+    base = ipp_attr(0x49, "document-format-supported", b"application/pdf")
+    letter = b"na_letter_8.5x11in"
+    a4 = b"iso_a4_210x297mm"
+    MockState.attrs = base
+    r = run("probe-dev", "127.0.0.1", "631")
+    assert "caps      : media=0 " in r.stdout and "media-def : \n" in r.stdout, r.stdout
+    MockState.attrs = base + ipp_attr(0x44, "media-supported", letter)
+    r = run("probe-dev", "127.0.0.1", "631")
+    assert "media-def : na_letter_8.5x11in" in r.stdout, r.stdout
+    MockState.attrs = (base + ipp_attr(0x44, "media-supported", letter, a4)
+                       + ipp_attr(0x44, "media-ready", a4)
+                       + ipp_attr(0x44, "media-default", letter))
+    r = run("probe-dev", "127.0.0.1", "631")
+    assert "media-def : na_letter_8.5x11in" in r.stdout and "media=2 " in r.stdout, r.stdout
+    MockState.attrs = None
+    MockState.require_digest = True
+
+
+def check_delivery(tmp, pdf):
+    ip = "127.0.0.1"
+    MockState.attrs = printer_attrs().replace(
+        ipp_attr(0x44, "ipp-versions-supported", b"1.1", b"2.0"),
+        ipp_attr(0x44, "ipp-versions-supported", b"1.1"))
+    r = run("print", ip, pdf, "application/pdf", "1", "probe", TMPDIR=tmp)
+    MockState.attrs = None
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ipp_attr(0x49, "document-format", b"application/pdf") in MockState.print_docs[-1]
+    MockState.print_statuses = [0, 0, 0x040A]
+    r = run("print", ip, pdf, "application/pdf", "2", TMPDIR=tmp)
+    assert "已提交 1 份" in r.stdout and "rc=-1" in r.stdout, r.stdout
+    for status in (0x0405, 0x040A, 0x0411, 0x040B):
+        MockState.print_statuses = [0, status]
+        before = MockState.print_count
+        r = run("print", ip, pdf, TMPDIR=tmp)
+        assert r.returncode != 0 and MockState.print_count == before + 1, r.stdout
+        assert ("rc=-4" in r.stdout) == (status in (0x040A, 0x0411)), r.stdout
+    assert not [f for f in os.listdir(tmp) if f.startswith(("kpjob-", "kpf-", "kpp-"))]
+    with RawServer((ip, TEST_RAW_PORT), RawHandler) as raw:
+        threading.Thread(target=raw.serve_forever, daemon=True).start()
+        try:
+            RawState.requests.clear()
+            RawState.connections.clear()
+            for http_error in (0, 503):
+                MockState.print_statuses = [0, 0x0405] if not http_error else []
+                MockState.http_fail = http_error
+                before = MockState.print_count
+                r = run("testpage", ip, "pwg", "50", "both")
+                assert r.returncode != 0 and MockState.print_count == before + 1, r.stdout
+                assert not RawState.connections, RawState.connections
+            MockState.http_fail = 0
+            MockState.print_statuses = [0x040A]
+            r = run("testpage", ip, "pwg", "50", "both")
+            assert r.returncode == 0, r.stdout + r.stderr
+            time.sleep(0.1)
+            assert len(RawState.requests) == 1 and b"RaS2" in RawState.requests[0]
+        finally:
+            raw.shutdown()
 
 
 def check_ipp(tmp):
@@ -537,7 +641,10 @@ def check_ipp(tmp):
         assert r.returncode != 0
         assert "没有回执" in (r.stdout + r.stderr), r.stdout + r.stderr
 
-        # Nothing listening: -1 / cannot connect.
+        check_probe_paths()
+        check_delivery(tmp, pdf)
+
+        # Nothing listening: no document bytes sent.
         r = run("print", "127.0.0.2", pdf, "application/pdf", timeout=20)
         assert r.returncode != 0
         assert "无法连接" in (r.stdout + r.stderr), r.stdout + r.stderr

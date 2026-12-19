@@ -300,8 +300,8 @@ static size_t pcl5_encode_pages(const uint8_t *const *pages, int page_count,
 }
 
 static int urf_encode_pages(const uint8_t *const *pages, int page_count,
-                            int w, int h, int dpi, int copies, int color,
-                            kp_buf_t *out)
+                            int w, int h, int dpi, int copies, int duplex,
+                            int color, kp_buf_t *out)
 {
     if (!pages || page_count <= 0)
         return -1;
@@ -311,8 +311,8 @@ static int urf_encode_pages(const uint8_t *const *pages, int page_count,
     for (int c = 0; c < ncopies; c++) {
         for (int p = 0; p < page_count; p++) {
             kp_buf_t one = {0};
-            if (kp_urf_encode_rgba(pages[p], w, h, dpi, color, &one) != 0 ||
-                one.len <= 12) {
+            if (kp_urf_encode_rgba_ex(pages[p], w, h, dpi, color, duplex,
+                                      &one) != 0 || one.len <= 12) {
                 kp_buf_free(&one);
                 return -1;
             }
@@ -623,11 +623,14 @@ int kp_print_document_ex(const char *ip, const char *mime,
     }
     if (copies <= 0)
         copies = 1;
-    const char *fmt = mime && *mime ? mime : "application/pdf";
+    if (mime && *mime && strcasecmp(mime, "application/pdf")) {
+        if (err && errsz) snprintf(err, errsz, "直通仅支持 PDF");
+        return -1;
+    }
     if (kp_ipp_circuit_open(ip)) {
         if (err && errsz)
             snprintf(err, errsz, "无法连接 631（IP 服务暂不可用）");
-        return -1;
+        return KP_PRINT_CAN_FALLBACK;
     }
 
     char tmp[256] = "";
@@ -643,22 +646,30 @@ int kp_print_document_ex(const char *ip, const char *mime,
     if (!caps.canPrintPDF && !caps.canPrintPCLm && !caps.canPrintPWG &&
         !caps.canPrintURF && !caps.canPrintPCL5 && !caps.canPrintPCL6 &&
         !caps.canPrintPostScript) {
-        if (!strcasecmp(fmt, "application/pdf"))
-            caps.canPrintPDF = 1;
+        caps.canPrintPDF = 1;
+    }
+    if (!caps.canPrintPDF) {
+        unlink(tmp);
+        if (err && errsz) snprintf(err, errsz, "IPP 不支持 PDF 直通");
+        return KP_PRINT_CAN_FALLBACK;
     }
 
-    int is_pdf = !strcasecmp(fmt, "application/pdf");
     int rc = -1;
     for (int c = 0; c < copies; c++) {
         int st = -1, http_st = -1;
-        rc = ipp_print_once(ip, &caps, fmt, tmp, is_pdf, 0, 0, 0, duplex, 1,
+        rc = ipp_print_once(ip, &caps, "application/pdf", tmp, 1, 0, 0, 0, duplex, 1,
                             media, scale_mode, borderless,
                             &st, &http_st, err, errsz);
-        if (rc != 0)
+        if (rc != 0) {
+            if (c > 0) {
+                if (err && errsz) snprintf(err, errsz, "已提交 %d 份，请检查队列", c);
+                rc = -1;
+            }
             break;
+        }
     }
     unlink(tmp);
-    return rc == 0 ? 0 : -1;
+    return rc;
 }
 
 int kp_print_document(const char *ip, const char *mime,
@@ -733,7 +744,8 @@ int kp_print_pages_ex(const char *ip, uint8_t protocol, uint32_t formats,
         int st = -1, http_st = -1;
         char e[192] = "";
         int rc = -1;
-        for (int c = 0; c < copies; c++) {
+        int sent = 0;
+        for (; sent < copies; sent++) {
             rc = ipp_print_pages_once(ip, &caps, "image/x-mikuprint-pixmap",
                                       path_ptrs, page_count, 0,
                                       width, height, dpi, duplex, color,
@@ -749,13 +761,8 @@ int kp_print_pages_ex(const char *ip, uint8_t protocol, uint32_t formats,
 
         if (rc == 0)
             return 0;
-
-        /* 只在明确没送到 / 设备明确拒绝时允许降级到 9100；
-         * 已发出没回执(-2)、超时(-3)、设备忙(0x0507) 一律不换通道。 */
-        int explicit_reject = (http_st >= 400) || st == 0x040A || st == 0x0411 ||
-                              st == 0x0405;
-        int connect_fail = (st < 0 && http_st < 0);
-        int can_fallback = (rc == -1) && (explicit_reject || connect_fail) &&
+        if (sent) snprintf(e, sizeof e, "已提交 %d 份，请检查队列", sent);
+        int can_fallback = !sent && rc == KP_PRINT_CAN_FALLBACK &&
                            (protocol & (KP_PORT_RAW_9100 | KP_PORT_LPD_515));
         if (!can_fallback) {
             if (err && errsz)
@@ -803,7 +810,7 @@ int kp_print_pages_ex(const char *ip, uint8_t protocol, uint32_t formats,
                     doc.len > 0;
         } else if (c->format == KP_FMT_URF) {
             built = urf_encode_pages(pages, page_count, width, height, dpi,
-                                     copies, color, &doc) == 0 &&
+                                     copies, duplex, color, &doc) == 0 &&
                     doc.len > 0;
         } else if (c->format == KP_FMT_PCL5) {
             built = pcl5_encode_pages(pages, page_count, width, height, dpi,

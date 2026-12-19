@@ -56,6 +56,7 @@ static void print_profile(const kp_device_profile_t *pp, int rc)
            (p.usable_protocols & KP_PORT_RAW_9100) ? "Raw(9100) " : "",
            (p.usable_protocols & KP_PORT_LPD_515) ? "LPD(515)" : "");
     printf("preferred : %s\n", kp_protocol_name(p.preferred_protocol));
+    printf("ipp-path  : %s\n", p.ipp_path);
     printf("lpd-queue : %s\n", p.lpd_queue[0] ? p.lpd_queue : "");
     printf("formats   : %s\n", fmt);
     printf("duplex    : %d\n", (int)p.duplex);
@@ -106,7 +107,7 @@ static int cmd_probe_dev(int argc, char **argv)
 {
     if (argc < 4) {
         fprintf(stderr,
-                "用法: kpcli probe-dev <ip> <631|9100|both> [pdl] [rp] [lpd_queue]\n");
+                "用法: kpcli probe-dev <ip> <631|9100|515|both> [pdl] [rp] [lpd_queue]\n");
         return 1;
     }
     kp_discovered_device_t dev;
@@ -116,6 +117,8 @@ static int cmd_probe_dev(int argc, char **argv)
         dev.open_ports = KP_PORT_IPP_631;
     else if (!strcmp(argv[3], "9100"))
         dev.open_ports = KP_PORT_RAW_9100;
+    else if (!strcmp(argv[3], "515"))
+        dev.open_ports = KP_PORT_LPD_515;
     else
         dev.open_ports = KP_PORT_IPP_631 | KP_PORT_RAW_9100;
     if (argc > 4)
@@ -358,7 +361,7 @@ static int cmd_scan_run(int argc, char **argv)
 static int cmd_print(int argc, char **argv)
 {
     if (argc < 4) {
-        fprintf(stderr, "用法: kpcli print <ip> <文件> [mime]\n");
+        fprintf(stderr, "用法: kpcli print <ip> <文件> [mime] [copies] [probe]\n");
         return 1;
     }
     const char *mime = argc > 4 ? argv[4] : "application/pdf";
@@ -382,7 +385,15 @@ static int cmd_print(int argc, char **argv)
 
 
     char err[192] = "";
-    int rc = kp_print_document(argv[2], mime, buf, (size_t)len, 1, 0, err, sizeof err);
+    int copies = argc > 5 ? atoi(argv[5]) : 1;
+    if (argc > 6 && !strcmp(argv[6], "probe")) {
+        kp_device_profile_t profile;
+        if (kp_probe_ipp(argv[2], 3000, &profile) != 0) {
+            free(buf);
+            return 1;
+        }
+    }
+    int rc = kp_print_document(argv[2], mime, buf, (size_t)len, copies, 0, err, sizeof err);
     printf("rc=%d %s\n", rc, err);
     free(buf);
     return rc == 0 ? 0 : 1;
@@ -393,7 +404,7 @@ static int cmd_print(int argc, char **argv)
 static int cmd_testpage(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "用法: kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi] [ipp|raw|lpd]\n");
+        fprintf(stderr, "用法: kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi] [ipp|raw|lpd|both] [duplex]\n");
         return 1;
     }
     const char *ip = argv[2];
@@ -415,6 +426,8 @@ static int cmd_testpage(int argc, char **argv)
     uint8_t port = KP_PORT_IPP_631;
     if (argc > 5 && strcmp(argv[5], "raw") == 0)
         port = KP_PORT_RAW_9100;
+    if (argc > 5 && strcmp(argv[5], "both") == 0)
+        port |= KP_PORT_RAW_9100;
     if (argc > 5 && strcmp(argv[5], "lpd") == 0) {
         port = KP_PORT_LPD_515;
         const char *q = getenv("KP_LPD_QUEUE");
@@ -453,7 +466,8 @@ static int cmd_testpage(int argc, char **argv)
     }
 
     char err[192] = "";
-    int rc = kp_print_rgba(ip, port, fmt, rgba, w, h, dpi, 1, 0, color,
+    int duplex = argc > 6 && !strcmp(argv[6], "duplex");
+    int rc = kp_print_rgba(ip, port, fmt, rgba, w, h, dpi, 1, duplex, color,
                            err, sizeof err);
     printf("rc=%d %s\n", rc, err);
     free(rgba);
@@ -753,16 +767,16 @@ int main(int argc, char **argv)
     if (argc < 2) {
         fprintf(stderr,
                 "用法: kpcli scan [a.b.c.0/24] | kpcli probe <ip>\n"
-                "      kpcli probe-dev <ip> <631|9100|both> [pdl] [rp]\n"
+                "      kpcli probe-dev <ip> <631|9100|515|both> [pdl] [rp]\n"
                 "      kpcli mdnsquery\n"
                 "      kpcli plan <631|9100|lpd|both|...> <formats> [learned]\n"
                 "      kpcli lpd-send <ip> <queue> <文件>\n"
                 "      kpcli circuit-probe <ip> [timeout_ms]\n"
                 "      kpcli scan-cap <ip>\n"
                 "      kpcli scan-run <ip> [platen|adf|adf-duplex] [dpi] [outdir]\n"
-                "      kpcli print <ip> <文件> [mime]\n"
+                "      kpcli print <ip> <文件> [mime] [copies] [probe]\n"
                 "      kpcli print-raw <ip> <文件> <PDF|PCL|POSTSCRIPT>\n"
-                "      kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi] [ipp|raw|lpd]\n"
+                "      kpcli testpage <ip> [pwg|pcl|urf|urf-color] [dpi] [ipp|raw|lpd|both] [duplex]\n"
                 "      kpcli urfdump <文件> [color] [dpi] [w] [h]\n"
                 "      kpcli wprintdump <文件> <pwg|pclm> [color] [dpi] [w] [h]\n"
                 "      kpcli pwgdump <文件> [dpi]\n"

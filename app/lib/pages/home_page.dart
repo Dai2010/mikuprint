@@ -71,83 +71,64 @@ class _HomePageState extends State<HomePage> {
     await AppSettings.save(s.copyWith(activePrinterIp: dev.ip));
   }
 
-  Future<(PrinterProfile?, RawProbeResult, String)> _probeLive(
-    String ip, {
-    String knownLpd = '',
-  }) async {
+  Future<PrinterProfile?> _probeLive(PrinterProfile d) async {
+    final saved = DiscoveredDevice(
+      ip: d.ip,
+      uuid: d.uuid,
+      openPorts: d.openPorts,
+      mdnsRp: d.ippPath,
+      mdnsPdl: d.mdnsPdl,
+      lpdQueue: d.lpdQueue,
+    );
     try {
-      final futures = <Future<Object?>>[
-        MikuPrintCore.ippInBackground(ip),
-        MikuPrintCore.rawInBackground(ip),
-      ];
-      if (knownLpd.isEmpty) futures.add(MikuPrintCore.lpdQueueInBackground(ip));
-      final r = await Future.wait<Object?>(futures)
+      return await MikuPrintCore.probeInBackground(saved, refresh: true)
           .timeout(const Duration(seconds: 10));
-      return (
-        r[0] as PrinterProfile?,
-        r[1] as RawProbeResult,
-        knownLpd.isEmpty ? r[2] as String : knownLpd,
-      );
     } catch (_) {
-      return (
-        null,
-        (rc: -1, model: '', formats: 0, state: 0, stateMessage: ''),
-        knownLpd,
-      );
+      return null;
     }
   }
 
-  bool _applyLive(
-    PrinterProfile d,
-    PrinterProfile? ipp,
-    RawProbeResult raw,
-    String lpdQueue,
-  ) {
-    final before =
-        (d.usableProtocols, d.preferredProtocol, d.online, d.lpdQueue);
-    var changed = false;
-    if (lpdQueue.isNotEmpty) {
-      if (d.lpdQueue != lpdQueue) {
-        d.lpdQueue = lpdQueue;
-        changed = true;
-      }
-      if ((d.usableProtocols & PortMask.lpd515) == 0) {
-        d.usableProtocols |= PortMask.lpd515;
-      }
+  bool _applyLive(PrinterProfile d, PrinterProfile? live) {
+    final wasOnline = d.online;
+    d.online = live != null;
+    if (live == null) return wasOnline;
+    var changed = !wasOnline;
+    if ((live.usableProtocols & PortMask.ipp631) != 0) {
+      if (d.applyLiveIpp(live)) changed = true;
+    } else if (d.state != live.state || d.stateMessage != live.stateMessage) {
+      d.state = live.state;
+      d.stateMessage = live.stateMessage;
+      changed = true;
     }
-    if (ipp != null) {
-      d.online = true;
-      d.usableProtocols |= PortMask.ipp631;
-      d.preferredProtocol = PortMask.ipp631;
-      if (d.applyLiveIpp(ipp)) changed = true;
-    } else if (raw.rc == 0) {
-      d.online = true;
-      d.state = raw.state;
-      d.stateMessage = raw.stateMessage;
-      d.usableProtocols = (d.usableProtocols & ~PortMask.ipp631) | PortMask.raw9100;
-      d.preferredProtocol = PortMask.raw9100;
-    } else {
-      d.online = false;
+    if (live.mdnsPdl.isNotEmpty && d.mdnsPdl != live.mdnsPdl) {
+      d.mdnsPdl = live.mdnsPdl;
+      changed = true;
     }
-    return changed ||
-        before.$1 != d.usableProtocols ||
-        before.$2 != d.preferredProtocol ||
-        before.$3 != d.online ||
-        before.$4 != d.lpdQueue;
+    if (live.lpdQueue.isNotEmpty && d.lpdQueue != live.lpdQueue) {
+      d.lpdQueue = live.lpdQueue;
+      changed = true;
+    }
+    final protocols = d.usableProtocols | live.usableProtocols;
+    if (protocols != d.usableProtocols || d.preferredProtocol != live.preferredProtocol) {
+      d.usableProtocols = protocols;
+      d.preferredProtocol = live.preferredProtocol;
+      changed = true;
+    }
+    return changed;
   }
 
   Future<void> _refreshActive() async {
     final dev = _current;
     if (dev == null || _refreshing) return;
     setState(() => _refreshing = true);
-    final live = await _probeLive(dev.ip, knownLpd: dev.lpdQueue);
+    final live = await _probeLive(dev);
     if (!mounted) return;
     final i = _devices.indexWhere((d) => d.ip == dev.ip);
     var changed = false;
     setState(() {
       _refreshing = false;
       if (i < 0) return;
-      changed = _applyLive(_devices[i], live.$1, live.$2, live.$3);
+      changed = _applyLive(_devices[i], live);
     });
     if (changed) _persist();
   }
@@ -214,14 +195,14 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     if (action == 'reprobe') {
-      final live = await _probeLive(dev.ip, knownLpd: dev.lpdQueue);
+      final live = await _probeLive(dev);
       if (!mounted || index >= _devices.length) return;
       var changed = false;
       setState(() {
-        changed = _applyLive(_devices[index], live.$1, live.$2, live.$3);
+        changed = _applyLive(_devices[index], live);
       });
       if (changed) _persist();
-      if (live.$1 == null && live.$2.rc != 0) {
+      if (live == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('无法连接 ${dev.ip}'), duration: const Duration(seconds: 2)),
         );
@@ -428,7 +409,7 @@ class _HomePageState extends State<HomePage> {
         chip(p.protocolLabel),
         chip(p.colorLabel, accent: p.color == ColorCapability.color),
         if (p.duplex != DuplexCapability.unknown) chip(p.duplexLabel),
-        chip(_defaultPaper.label),
+        chip(_defaultPaper.forPrinter(p.mediaSizes, p.mediaDefault)?.label ?? '纸型暂不支持'),
       ],
     );
   }

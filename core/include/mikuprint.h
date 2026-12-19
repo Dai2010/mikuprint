@@ -178,7 +178,7 @@ typedef void (*kp_found_fn)(const kp_discovered_device_t *dev, void *ud);
 /* Derive the local /24 prefix as "a.b.c.0/24" into buf. Returns 0 on success. */
 int kp_local_subnet(char *buf, size_t n);
 
-/* Stage 1: scan 631 and 9100 across the /24. Never writes to 9100. */
+/* Stage 1: discover IPP, Raw, LPD and HTTP. Never writes to 9100 or 515. */
 int kp_scan_lan(const char *subnet, int timeout_ms,
                 kp_discovered_device_t *out, int max,
                 kp_progress_fn fn, void *ud);
@@ -201,6 +201,8 @@ int kp_probe_device(const kp_discovered_device_t *dev, int timeout_ms,
 /* Probe a manually entered IP: detect open ports read-only, then run the
  * normal concurrent IPP / raw probe. */
 int kp_probe_address(const char *ip, int timeout_ms, kp_device_profile_t *out);
+int kp_refresh_device(const kp_discovered_device_t *saved, int timeout_ms,
+                      kp_device_profile_t *out);
 
 /* Stage 2 split, so the UI can show one row per step. */
 int kp_probe_ipp(const char *ip, int timeout_ms, kp_device_profile_t *out);
@@ -271,6 +273,9 @@ enum {
     KP_SCALE_FILL   = 2   /* 等比铺满整页 */
 };
 
+/* Only this failure permits retrying the entire document as raster. */
+enum { KP_PRINT_CAN_FALLBACK = -4 };
+
 /* Extended single-page RGBA print with explicit IPP media name (e.g.
  * "iso_a4_210x297mm", NULL to infer), scale_mode (KP_SCALE_*), and borderless. */
 int kp_print_rgba_ex(const char *ip, uint8_t protocol, uint32_t formats,
@@ -288,8 +293,7 @@ int kp_print_pages_ex(const char *ip, uint8_t protocol, uint32_t formats,
                       const char *media, int scale_mode, int borderless,
                       char *err, size_t errsz);
 
-/* Original file passthrough: PDF 之类设备自己会解析的文档，不做光栅化。
- * mime 用设备 document-format-supported 里声明的那一项。 */
+/* Original PDF passthrough. */
 int kp_print_document(const char *ip, const char *mime,
                       const uint8_t *data, size_t len,
                       int copies, int duplex, char *err, size_t errsz);

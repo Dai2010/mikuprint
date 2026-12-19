@@ -33,6 +33,15 @@ static int g_last_http_status = -1;
 static int g_data_started = 0;
 static int g_got_response = 0;
 
+void ipp_print_reset_status(void) {
+    pthread_mutex_lock(&g_status_lock);
+    g_last_ipp_status = -1;
+    g_last_http_status = -1;
+    g_data_started = 0;
+    g_got_response = 0;
+    pthread_mutex_unlock(&g_status_lock);
+}
+
 static void record_status(int ipp_status, int http_status)
 {
     pthread_mutex_lock(&g_status_lock);
@@ -117,12 +126,7 @@ static status_t _init(const ifc_print_job_t *this_p, const char *printer_address
     if (ipp_job->http != NULL) {
         httpClose(ipp_job->http);
     }
-    pthread_mutex_lock(&g_status_lock);
-    g_last_ipp_status = -1;
-    g_last_http_status = -1;
-    g_data_started = 0;
-    g_got_response = 0;
-    pthread_mutex_unlock(&g_status_lock);
+    ipp_print_reset_status();
 
     if ((printer_uri == NULL) || (strlen(printer_uri) == 0)) {
         printer_uri = DEFAULT_IPP_URI_RESOURCE;
@@ -149,6 +153,7 @@ static status_t _init(const ifc_print_job_t *this_p, const char *printer_address
                 HTTP_ENCRYPTION_IF_REQUESTED, 1, HTTP_TIMEOUT_MILLIS, NULL);
     }
 
+    if (ipp_job->http == NULL) return ERROR;
     httpSetTimeout(ipp_job->http, DEFAULT_IPP_TIMEOUT, NULL, 0);
 
     return OK;
@@ -270,18 +275,8 @@ static ipp_t *_fill_job(int ipp_op, char *printer_uri, const wprint_job_params_t
     LOGD("_fill_job: pcl_type(%d), print_format(%s)", job_params->pcl_type,
             job_params->print_format);
     if (strcmp(job_params->print_format, PRINT_FORMAT_PDF) == 0) {
-        if (is_2_0_capable) {
-            // document-format needs to be the very next attribute for some printers
-            ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_MIMETYPE, "document-format", NULL,
-                    PRINT_FORMAT_PDF);
-            LOGD("_fill_job: setting document-format: %s", PRINT_FORMAT_PDF);
-        } else {
-            // some earlier devices don't print pdfs when we send the other PRINT_FORMAT_PDF
-            ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_MIMETYPE, "document-format", NULL,
-                    (job_params->accepts_pclm ? PRINT_FORMAT_PCLM : PRINT_FORMAT_PDF));
-            LOGD("_fill_job: setting document-format: %s",
-                    (job_params->accepts_pclm ? PRINT_FORMAT_PCLM : PRINT_FORMAT_PDF));
-        }
+        ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_MIMETYPE, "document-format", NULL,
+                PRINT_FORMAT_PDF);
 
         if (is_ePCL_ipp_capable) {
             if (job_params->render_flags & RENDER_FLAG_AUTO_SCALE) {
@@ -298,6 +293,10 @@ static ipp_t *_fill_job(int ipp_op, char *printer_uri, const wprint_job_params_t
             ippAddInteger(request, IPP_TAG_JOB, IPP_TAG_ENUM, "orientation-requested",
                     IPP_PRINT_ORIENTATION_LANDSCAPE);
         }
+    } else if (strcmp(job_params->print_format, PRINT_FORMAT_URF) == 0) {
+        ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_MIMETYPE, "document-format", NULL,
+                PRINT_FORMAT_URF);
+        LOGD("_fill_job: setting document-format: %s", PRINT_FORMAT_URF);
     } else {
         switch (job_params->pcl_type) {
             case PCLm:
@@ -544,64 +543,20 @@ static status_t _validate_job(const ifc_print_job_t *this_p, wprint_job_params_t
 static status_t _start_job(const ifc_print_job_t *this_p, const wprint_job_params_t *job_params,
         const printer_capabilities_t *printer_caps) {
     LOGD("_start_job: Enter");
-    status_t result;
-    ipp_print_job_t *ipp_job;
-    ipp_t *request = NULL;
-    bool retry;
-    int failed_count = 0;
-
-    LOGD("_start_job entry");
-    do {
-        retry = false;
-        if (this_p == NULL) {
-            LOGE("_start_job; this_p == NULL");
-            continue;
-        }
-
-        ipp_job = IMPL(ipp_print_job_t, ifc, this_p);
-
-        ipp_job->useragent = NULL;
-        pthread_mutex_lock(&g_status_lock);
-        g_got_response = 0;
-        pthread_mutex_unlock(&g_status_lock);
-        if ((job_params->useragent != NULL) && (strlen(job_params->useragent) > 0)) {
-            ipp_job->useragent = job_params->useragent;
-        }
-        request = _fill_job(IPP_PRINT_JOB, ipp_job->printer_uri, job_params, printer_caps);
-
-        if (request == NULL) {
-            continue;
-        }
-
-        if (ipp_job->useragent != NULL) {
-            httpSetDefaultField(ipp_job->http, HTTP_FIELD_USER_AGENT, ipp_job->useragent);
-        }
-        ipp_job->status = cupsSendRequest(ipp_job->http, request, ipp_job->http_resource, 0);
-        record_status((int)cupsLastError(), (int)httpGetStatus(ipp_job->http));
-        if (ipp_job->status != HTTP_CONTINUE) {
-            failed_count++;
-            if ((failed_count == 1) &&
-                    ((ipp_job->status == HTTP_ERROR) || (ipp_job->status >= HTTP_BAD_REQUEST))) {
-                retry = true;
-                LOGI("_start_job retry due to internal error");
-                // We will retry for one of these failures since we could have just
-                // lost our connection to the server and cups will not always attempt
-                // a reconnect for us.
-                pthread_mutex_lock(&g_status_lock);
-                g_got_response = 0;
-                pthread_mutex_unlock(&g_status_lock);
-                ippDelete(request);
-                continue;
-            }
-        }
-        ippDelete(request);
-        LOGI("_start_job httpPrint fd %d status %d ipp_status %d", ipp_job->http->fd,
-                ipp_job->status, cupsLastError());
-
-        result = ((ipp_job->status == HTTP_CONTINUE) ? OK : ERROR);
-    } while (retry);
-
-    return result;
+    ipp_print_reset_status();
+    if (!this_p) return ERROR;
+    ipp_print_job_t *ipp_job = IMPL(ipp_print_job_t, ifc, this_p);
+    if (!ipp_job->http) return ERROR;
+    ipp_t *request = _fill_job(IPP_PRINT_JOB, ipp_job->printer_uri, job_params, printer_caps);
+    if (!request) return ERROR;
+    if (job_params->useragent && *job_params->useragent) {
+        ipp_job->useragent = job_params->useragent;
+        httpSetDefaultField(ipp_job->http, HTTP_FIELD_USER_AGENT, ipp_job->useragent);
+    }
+    ipp_job->status = cupsSendRequest(ipp_job->http, request, ipp_job->http_resource, 0);
+    record_status(-1, ipp_job->status);
+    ippDelete(request);
+    return ipp_job->status == HTTP_CONTINUE ? OK : ERROR;
 }
 
 static int _send_data(const ifc_print_job_t *this_p, const char *buffer, size_t length) {
@@ -623,13 +578,12 @@ static int _send_data(const ifc_print_job_t *this_p, const char *buffer, size_t 
         if (ipp_job->useragent != NULL) {
             httpSetDefaultField(ipp_job->http, HTTP_FIELD_USER_AGENT, ipp_job->useragent);
         }
+        pthread_mutex_lock(&g_status_lock);
+        g_data_started = 1;
+        pthread_mutex_unlock(&g_status_lock);
         ipp_job->status = cupsWriteRequestData(ipp_job->http, buffer, length);
-        if (ipp_job->status == HTTP_CONTINUE) {
-            pthread_mutex_lock(&g_status_lock);
-            g_data_started = 1;
-            pthread_mutex_unlock(&g_status_lock);
-        } else {
-            record_status((int)cupsLastError(), (int)httpGetStatus(ipp_job->http));
+        if (ipp_job->status != HTTP_CONTINUE) {
+            record_status(-1, (int)httpGetStatus(ipp_job->http));
         }
     }
     return ((ipp_job->status == HTTP_CONTINUE) ? length : (int) ERROR);
@@ -652,7 +606,7 @@ static status_t _end_job(const ifc_print_job_t *this_p) {
 
     ipp_job = IMPL(ipp_print_job_t, ifc, this_p);
 
-    if (ipp_job->http == NULL) {
+    if (ipp_job->http == NULL || ipp_job->status != HTTP_CONTINUE) {
         return result;
     }
 

@@ -347,10 +347,9 @@ int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
         listen_ms = 1500;
     memset(out, 0, sizeof(*out) * (size_t)max);
 
-    static rr_t rr[MAX_RR];
+    rr_t *rr = calloc(MAX_RR, sizeof *rr);
+    if (!rr) return 0;
     int nrr = collect_rr(listen_ms, rr, MAX_RR);
-    if (nrr <= 0)
-        return 0;
 
     int count = 0;
     for (int r = 0; r < nrr; r++) {
@@ -408,9 +407,15 @@ int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
         for (int t = 0; t < nrr; t++) {
             if (rr[t].type != 16 || strcasecmp(rr[t].name, rr[r].name) != 0)
                 continue;
-            char v[192];
-            if (txt_get(rr[t].txt, rr[t].txt_len, "pdl", v, sizeof v) == 0)
-                set_if_empty(d->mdns_pdl, sizeof d->mdns_pdl, v);
+            char v[256];
+            if ((kind == 0 || kind == 2 || kind == 6) &&
+                txt_get(rr[t].txt, rr[t].txt_len, "pdl", v, sizeof v) == 0 &&
+                (kp_parse_pdl_formats(v) & ~kp_parse_pdl_formats(d->mdns_pdl))) {
+                size_t used = strlen(d->mdns_pdl);
+                if (used + (used != 0) + strlen(v) < sizeof d->mdns_pdl)
+                    snprintf(d->mdns_pdl + used, sizeof d->mdns_pdl - used,
+                             "%s%s", used ? "," : "", v);
+            }
             if (txt_get(rr[t].txt, rr[t].txt_len, "ty", v, sizeof v) == 0)
                 set_if_empty(d->mdns_ty, sizeof d->mdns_ty, v);
             if (txt_get(rr[t].txt, rr[t].txt_len, "UUID", v, sizeof v) == 0)
@@ -418,7 +423,7 @@ int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
             if (txt_get(rr[t].txt, rr[t].txt_len, "rp", v, sizeof v) == 0) {
                 if (kind == 6)
                     set_if_empty(d->lpd_queue, sizeof d->lpd_queue, v);
-                else
+                else if (kind == 0 && strlen(v) < sizeof d->mdns_rp)
                     set_if_empty(d->mdns_rp, sizeof d->mdns_rp, v);
             }
             if (txt_get(rr[t].txt, rr[t].txt_len, "note", v, sizeof v) == 0)
@@ -431,6 +436,7 @@ int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
         if (d->name[0] == '\0' && d->mdns_product[0])
             snprintf(d->name, sizeof d->name, "%s", d->mdns_product);
     }
+    free(rr);
     return count;
 }
 

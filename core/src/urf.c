@@ -72,7 +72,7 @@ int kp_urf_scale(int dpi)
 
 static size_t urf_encode_scaled(const uint8_t *plane, int w, int h, int dpi,
                                 int px, uint8_t bpp, uint8_t colorspace,
-                                int scale, kp_buf_t *out)
+                                int scale, int duplex, kp_buf_t *out)
 {
     if (scale < 1)
         scale = 1;
@@ -90,7 +90,7 @@ static size_t urf_encode_scaled(const uint8_t *plane, int w, int h, int dpi,
     memset(ph, 0, sizeof ph);
     ph[0] = bpp;
     ph[1] = colorspace;
-    ph[2] = 0;
+    ph[2] = duplex ? 1 : 0;
     ph[3] = 3;
     put_be32(ph + 12, (uint32_t)ow);
     put_be32(ph + 16, (uint32_t)oh);
@@ -166,23 +166,30 @@ static size_t urf_encode_scaled(const uint8_t *plane, int w, int h, int dpi,
     return out->len;
 }
 
-size_t kp_urf_encode_plane(const uint8_t *plane, int w, int h, int dpi,
+static size_t encode_plane(const uint8_t *plane, int w, int h, int dpi,
                            int px, uint8_t bpp, uint8_t colorspace,
-                           kp_buf_t *out)
+                           int duplex, kp_buf_t *out)
 {
     if (!plane || !out || w <= 0 || h <= 0)
         return 0;
     return urf_encode_scaled(plane, w, h, dpi, px, bpp, colorspace,
-                             kp_urf_scale(dpi), out);
+                             kp_urf_scale(dpi), duplex, out);
 }
 
-int kp_urf_encode_rgb(const uint8_t *rgb, int w, int h, int dpi, int color,
-                      kp_buf_t *out)
+size_t kp_urf_encode_plane(const uint8_t *plane, int w, int h, int dpi,
+                           int px, uint8_t bpp, uint8_t colorspace,
+                           kp_buf_t *out)
+{
+    return encode_plane(plane, w, h, dpi, px, bpp, colorspace, 0, out);
+}
+
+int kp_urf_encode_rgb_ex(const uint8_t *rgb, int w, int h, int dpi, int color,
+                         int duplex, kp_buf_t *out)
 {
     if (!rgb || !out || w <= 0 || h <= 0)
         return -1;
     if (color)
-        return kp_urf_encode_plane(rgb, w, h, dpi, 3, 24, 1, out) > 0 ? 0 : -1;
+        return encode_plane(rgb, w, h, dpi, 3, 24, 1, duplex, out) > 0 ? 0 : -1;
 
     size_t npx = (size_t)w * h;
     uint8_t *gray = malloc(npx);
@@ -192,13 +199,19 @@ int kp_urf_encode_rgb(const uint8_t *rgb, int w, int h, int dpi, int color,
         const uint8_t *p = rgb + i * 3;
         gray[i] = (uint8_t)((p[0] * 299 + p[1] * 587 + p[2] * 114) / 1000);
     }
-    size_t n = kp_urf_encode_plane(gray, w, h, dpi, 1, 8, 0, out);
+    size_t n = encode_plane(gray, w, h, dpi, 1, 8, 0, duplex, out);
     free(gray);
     return n > 0 ? 0 : -1;
 }
 
-int kp_urf_encode_rgba(const uint8_t *rgba, int w, int h, int dpi, int color,
-                       kp_buf_t *out)
+int kp_urf_encode_rgb(const uint8_t *rgb, int w, int h, int dpi, int color,
+                      kp_buf_t *out)
+{
+    return kp_urf_encode_rgb_ex(rgb, w, h, dpi, color, 0, out);
+}
+
+int kp_urf_encode_rgba_ex(const uint8_t *rgba, int w, int h, int dpi, int color,
+                          int duplex, kp_buf_t *out)
 {
     if (!rgba || !out || w <= 0 || h <= 0)
         return -1;
@@ -207,7 +220,7 @@ int kp_urf_encode_rgba(const uint8_t *rgba, int w, int h, int dpi, int color,
         if (!gray)
             return -1;
         rgba_to_gray(rgba, w, h, gray);
-        size_t n = kp_urf_encode_plane(gray, w, h, dpi, 1, 8, 0, out);
+        size_t n = encode_plane(gray, w, h, dpi, 1, 8, 0, duplex, out);
         free(gray);
         return n > 0 ? 0 : -1;
     }
@@ -221,7 +234,13 @@ int kp_urf_encode_rgba(const uint8_t *rgba, int w, int h, int dpi, int color,
         rgb[i * 3 + 1] = rgba[i * 4 + 1];
         rgb[i * 3 + 2] = rgba[i * 4 + 2];
     }
-    size_t n = kp_urf_encode_plane(rgb, w, h, dpi, 3, 24, 1, out);
+    size_t n = encode_plane(rgb, w, h, dpi, 3, 24, 1, duplex, out);
     free(rgb);
     return n > 0 ? 0 : -1;
+}
+
+int kp_urf_encode_rgba(const uint8_t *rgba, int w, int h, int dpi, int color,
+                       kp_buf_t *out)
+{
+    return kp_urf_encode_rgba_ex(rgba, w, h, dpi, color, 0, out);
 }

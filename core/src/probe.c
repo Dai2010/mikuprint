@@ -155,8 +155,17 @@ int kp_probe_ipp(const char *ip, int timeout_ms, kp_device_profile_t *out)
 
 int kp_probe_address(const char *ip, int timeout_ms, kp_device_profile_t *out)
 {
-    if (!ip || !out)
-        return -1;
+    if (!ip || !out) return -1;
+    kp_discovered_device_t dev = {0};
+    snprintf(dev.ip, sizeof dev.ip, "%s", ip);
+    return kp_refresh_device(&dev, timeout_ms, out);
+}
+
+int kp_refresh_device(const kp_discovered_device_t *saved, int timeout_ms,
+                      kp_device_profile_t *out)
+{
+    if (!saved || !out) return -1;
+    const char *ip = saved->ip;
     uint32_t addr = 0;
     if (kp_ip4_parse(ip, &addr) != 0)
         return -2;
@@ -187,14 +196,24 @@ int kp_probe_address(const char *ip, int timeout_ms, kp_device_profile_t *out)
     if (fd >= 0) {
         close(fd);
         dev.open_ports |= KP_PORT_LPD_515;
-        if (kp_mdns_lpd_queue(ip, dev.lpd_queue, sizeof dev.lpd_queue, 1200) != 0)
-            dev.lpd_queue[0] = '\0';
     }
     if (!dev.open_ports)
         return -2;
 
+    uint8_t open = dev.open_ports;
+    if (strncmp(ip, "127.", 4) != 0)
+        kp_mdns_collect(&dev, 1, timeout_ms < 1200 ? timeout_ms : 1200);
+    dev.open_ports = open;
+    if (!dev.uuid[0] || !saved->uuid[0] || !strcmp(dev.uuid, saved->uuid)) {
+        if (!dev.mdns_rp[0])
+            snprintf(dev.mdns_rp, sizeof dev.mdns_rp, "%s", saved->mdns_rp);
+        if (!dev.mdns_pdl[0])
+            snprintf(dev.mdns_pdl, sizeof dev.mdns_pdl, "%s", saved->mdns_pdl);
+        if (!dev.lpd_queue[0] && (open & KP_PORT_LPD_515))
+            snprintf(dev.lpd_queue, sizeof dev.lpd_queue, "%s", saved->lpd_queue);
+    }
     int rc = kp_probe_device(&dev, timeout_ms, out);
-    if ((dev.open_ports & KP_PORT_HTTP) || rc != 0) {
+    if (!saved->open_ports && ((dev.open_ports & KP_PORT_HTTP) || rc != 0)) {
         uint8_t sc = kp_scanner_probe(ip, timeout_ms < 1200 ? timeout_ms : 1200);
         if (sc) {
             out->scan_protocols |= sc;
