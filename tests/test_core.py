@@ -364,12 +364,13 @@ def check_plan():
     r = run("plan", "both", "PCL5,PCL6,PS,PWG,PDF")
     assert r.returncode == 0, r.stdout + r.stderr
     lines = r.stdout.strip().splitlines()
-    assert lines[0] == "count=4", r.stdout
+    assert lines[0] == "count=5", r.stdout
     assert lines[1] == "1 PCL5 raw", r.stdout
     assert lines[2] == "2 PCL6 raw", r.stdout
     assert lines[3] == "3 PS raw", r.stdout
-    assert lines[4] == "4 PWG raw", r.stdout
-    assert all(" ipp" not in ln for ln in lines[1:5]), r.stdout
+    assert lines[4] == "4 PDF raw", r.stdout
+    assert lines[5] == "5 PWG raw", r.stdout
+    assert all(" ipp" not in ln for ln in lines[1:6]), r.stdout
 
     r = run("plan", "both", "PCL5,PCL6,PS,PWG", "PWG")
     assert r.returncode == 0, r.stdout + r.stderr

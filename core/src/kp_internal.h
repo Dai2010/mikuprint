@@ -124,4 +124,26 @@ int kp_http_get_tls(const char *ip, int port, const char *path, int timeout_ms,
                     int *status_out, kp_buf_t *body);
 int kp_tls_available(void);
 
+/* 运行时格式负缓存（quirk.c）。 */
+void     kp_quirk_reject_format(const char *ip, const char *uuid, uint32_t fmt_bit);
+uint32_t kp_quirk_rejected_mask(const char *ip, const char *uuid);
+void     kp_quirk_clear(const char *ip, const char *uuid);
+
+/* 文档准备与 MuPDF Raw 编码器（docprep.c）。 */
+int kp_docprep_pages_to_pdf(const uint8_t *const *pages, int page_count,
+                            int width, int height, int dpi, int color,
+                            const char *media, const char *out_path,
+                            char *err, size_t errsz);
+int kp_docprep_pages_to_pdf_buf(const uint8_t *const *pages, int page_count,
+                                int width, int height, int dpi, int color,
+                                const char *media, kp_buf_t *out,
+                                char *err, size_t errsz);
+int kp_encode_pcl_mupdf(const uint8_t *const *pages, int page_count,
+                        int width, int height, int dpi, int copies,
+                        int duplex, int color, const char *media,
+                        kp_buf_t *out);
+int kp_encode_ps_mupdf(const uint8_t *const *pages, int page_count,
+                       int width, int height, int dpi, int copies,
+                       int color, kp_buf_t *out);
+
 #endif

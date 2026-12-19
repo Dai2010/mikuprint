@@ -408,7 +408,7 @@ int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
             if (rr[t].type != 16 || strcasecmp(rr[t].name, rr[r].name) != 0)
                 continue;
             char v[256];
-            if ((kind == 0 || kind == 2 || kind == 6) &&
+            if ((kind == 0 || kind == 1 || kind == 2 || kind == 6) &&
                 txt_get(rr[t].txt, rr[t].txt_len, "pdl", v, sizeof v) == 0 &&
                 (kp_parse_pdl_formats(v) & ~kp_parse_pdl_formats(d->mdns_pdl))) {
                 size_t used = strlen(d->mdns_pdl);
@@ -423,7 +423,7 @@ int kp_mdns_discover(kp_discovered_device_t *out, int max, int listen_ms)
             if (txt_get(rr[t].txt, rr[t].txt_len, "rp", v, sizeof v) == 0) {
                 if (kind == 6)
                     set_if_empty(d->lpd_queue, sizeof d->lpd_queue, v);
-                else if (kind == 0 && strlen(v) < sizeof d->mdns_rp)
+                else if ((kind == 0 || kind == 1) && strlen(v) < sizeof d->mdns_rp)
                     set_if_empty(d->mdns_rp, sizeof d->mdns_rp, v);
             }
             if (txt_get(rr[t].txt, rr[t].txt_len, "note", v, sizeof v) == 0)

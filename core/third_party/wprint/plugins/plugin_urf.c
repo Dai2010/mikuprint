@@ -4,11 +4,14 @@
  * The AOSP native print layer has no URF plugin, but devices that only
  * advertise image/urf still need it.  PDF pages are rendered with the
  * embedded MuPDF bridge and encoded by core/src/urf.c (which keeps the
- * 600 dpi output rule).
+ * 600 dpi output rule).  Encoded pages are spooled to an unlinked temp
+ * file so multi-page 600 dpi color jobs stay O(1) in RAM while still
+ * writing the exact page count in the 12-byte UNIRAST header.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "ifc_print_job.h"
 #include "mime_types.h"
@@ -26,7 +29,8 @@ typedef struct {
     int color;
     int duplex;
     int page_count;
-    kp_buf_t pages;  /* 每页 32 字节页头 + RLE，不含 UNIRAST 文件头 */
+    int failed;
+    FILE *spool;  /* 已编码页面流（每页 32 字节页头 + RLE，不含 UNIRAST 文件头） */
 } plugin_data_t;
 
 static const char *_mime_types[] = {
@@ -46,6 +50,22 @@ static const char **_get_print_formats(void) {
     return _print_formats;
 }
 
+static FILE *_open_spool_file(void) {
+    const char *td = getenv("TMPDIR");
+    if (!td || !*td) td = "/tmp";
+    char path[256];
+    snprintf(path, sizeof path, "%s/kpurf-XXXXXX", td);
+    int fd = mkstemp(path);
+    if (fd < 0) return NULL;
+    unlink(path); /* 进程异常退出时也由内核自动回收 */
+    FILE *f = fdopen(fd, "w+b");
+    if (!f) {
+        close(fd);
+        return NULL;
+    }
+    return f;
+}
+
 static int _start_job(wJob_t job_handle, const ifc_wprint_t *wprint_ifc_p,
         const ifc_print_job_t *print_job_ifc_p, wprint_job_params_t *job_params) {
     plugin_data_t *priv;
@@ -54,6 +74,11 @@ static int _start_job(wJob_t job_handle, const ifc_wprint_t *wprint_ifc_p,
     if (job_params == NULL || print_job_ifc_p == NULL) return ERROR;
     priv = (plugin_data_t *) calloc(1, sizeof(plugin_data_t));
     if (priv == NULL) return ERROR;
+    priv->spool = _open_spool_file();
+    if (priv->spool == NULL) {
+        free(priv);
+        return ERROR;
+    }
     priv->print_ifc = print_job_ifc_p;
     priv->color = job_params->color_space != COLOR_SPACE_MONO;
     priv->duplex = job_params->duplex != DUPLEX_MODE_NONE;
@@ -62,8 +87,9 @@ static int _start_job(wJob_t job_handle, const ifc_wprint_t *wprint_ifc_p,
 }
 
 static int _queue_page(plugin_data_t *priv, const kp_buf_t *out) {
-    if (out->len <= 12) return ERROR;
-    if (kp_buf_add(&priv->pages, out->p + 12, out->len - 12) != 0) return ERROR;
+    if (priv->spool == NULL || out->len <= 12) return ERROR;
+    size_t body = out->len - 12;
+    if (fwrite(out->p + 12, 1, body, priv->spool) != body) return ERROR;
     priv->page_count++;
     return OK;
 }
@@ -109,13 +135,17 @@ static int _print_page(wprint_job_params_t *job_params, const char *mime_type,
     if (job_params == NULL || pathname == NULL) return ERROR;
     plugin_data_t *priv = (plugin_data_t *) job_params->plugin_data;
     if (priv == NULL || priv->print_ifc == NULL) return ERROR;
-    if (mime_type != NULL && strcmp(mime_type, MIME_TYPE_KP_PIXMAP) == 0)
-        return _print_pixmap(priv, pathname);
+    if (mime_type != NULL && strcmp(mime_type, MIME_TYPE_KP_PIXMAP) == 0) {
+        int rc = _print_pixmap(priv, pathname);
+        if (rc != OK) priv->failed = 1;
+        return rc;
+    }
 
     char err[128] = "";
     kp_pdf_t *doc = kp_pdf_open_file(pathname, err, sizeof err);
     if (doc == NULL) {
         LOGE("open pdf failed: %s", err);
+        priv->failed = 1;
         return ERROR;
     }
 
@@ -145,6 +175,7 @@ static int _print_page(wprint_job_params_t *job_params, const char *mime_type,
     result = OK;
 
 done:
+    if (result != OK) priv->failed = 1;
     kp_buf_free(&out);
     free(rgb);
     kp_pdf_close(doc);
@@ -156,7 +187,9 @@ static int _end_job(wprint_job_params_t *job_params) {
     plugin_data_t *priv = (plugin_data_t *) job_params->plugin_data;
     job_params->plugin_data = NULL;
     int result = OK;
-    if (priv->page_count > 0 && priv->print_ifc != NULL) {
+    if (priv->failed || job_params->cancelled) {
+        result = job_params->cancelled ? CANCELLED : ERROR;
+    } else if (priv->page_count > 0 && priv->print_ifc != NULL && priv->spool != NULL) {
         uint8_t fh[12];
         uint32_t pages = (uint32_t) priv->page_count;
         memcpy(fh, "UNIRAST", 7);
@@ -165,16 +198,28 @@ static int _end_job(wprint_job_params_t *job_params) {
         fh[9] = (uint8_t) (pages >> 16);
         fh[10] = (uint8_t) (pages >> 8);
         fh[11] = (uint8_t) pages;
-        if (priv->print_ifc->send_data(priv->print_ifc, (const char *) fh, sizeof fh) !=
-                        (int) sizeof fh ||
-                (priv->pages.len > 0 &&
-                        priv->print_ifc->send_data(priv->print_ifc, priv->pages.p,
-                                priv->pages.len) != (int) priv->pages.len)) {
-            LOGE("send urf job failed");
+        if (fflush(priv->spool) != 0 || fseek(priv->spool, 0, SEEK_SET) != 0 ||
+                priv->print_ifc->send_data(priv->print_ifc, (const char *) fh, sizeof fh) !=
+                        (int) sizeof fh) {
+            LOGE("send urf header failed");
             result = ERROR;
+        } else {
+            char buf[65536];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof buf, priv->spool)) > 0) {
+                if (priv->print_ifc->send_data(priv->print_ifc, buf, n) != (int) n) {
+                    LOGE("send urf job failed");
+                    result = ERROR;
+                    break;
+                }
+            }
+            if (ferror(priv->spool)) {
+                LOGE("read urf spool failed");
+                result = ERROR;
+            }
         }
     }
-    kp_buf_free(&priv->pages);
+    if (priv->spool != NULL) fclose(priv->spool);
     free(priv);
     return result;
 }

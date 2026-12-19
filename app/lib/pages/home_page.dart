@@ -93,11 +93,9 @@ class _HomePageState extends State<HomePage> {
     d.online = live != null;
     if (live == null) return wasOnline;
     var changed = !wasOnline;
-    if ((live.usableProtocols & PortMask.ipp631) != 0) {
-      if (d.applyLiveIpp(live)) changed = true;
-    } else if (d.state != live.state || d.stateMessage != live.stateMessage) {
-      d.state = live.state;
-      d.stateMessage = live.stateMessage;
+    if (d.applyLiveIpp(live)) changed = true;
+    if (live.openPorts != 0 && d.openPorts != live.openPorts) {
+      d.openPorts = live.openPorts;
       changed = true;
     }
     if (live.mdnsPdl.isNotEmpty && d.mdnsPdl != live.mdnsPdl) {
@@ -108,9 +106,9 @@ class _HomePageState extends State<HomePage> {
       d.lpdQueue = live.lpdQueue;
       changed = true;
     }
-    final protocols = d.usableProtocols | live.usableProtocols;
-    if (protocols != d.usableProtocols || d.preferredProtocol != live.preferredProtocol) {
-      d.usableProtocols = protocols;
+    if (d.usableProtocols != live.usableProtocols ||
+        d.preferredProtocol != live.preferredProtocol) {
+      d.usableProtocols = live.usableProtocols;
       d.preferredProtocol = live.preferredProtocol;
       changed = true;
     }
