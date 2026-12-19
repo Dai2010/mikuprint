@@ -165,11 +165,12 @@ int kp_wprint_print_files(const char *ip, const printer_capabilities_t *caps_in,
 
     pthread_mutex_lock(&g_job_lock);
     if (g_pending_job != WPRINT_BAD_JOB_HANDLE) {
-        if (!wait_job_done(0) || wprintEndJob(g_pending_job) != OK) {
+        if (!wait_job_done(0)) {
             pthread_mutex_unlock(&g_job_lock);
             set_error(err, errsz, "上一个打印任务尚未结束");
             return -1;
         }
+        wprintEndJob(g_pending_job);
         g_pending_job = WPRINT_BAD_JOB_HANDLE;
     }
 
@@ -331,6 +332,9 @@ int kp_wprint_print_files(const char *ip, const printer_capabilities_t *caps_in,
     if (http_status_out) *http_status_out = http_st;
     if (http_st >= 400) {
         set_error(err, errsz, "HTTP %d", http_st);
+        if (!data_started &&
+            (http_st == 404 || http_st == 405 || http_st == 415 || http_st == 501))
+            return KP_PRINT_CAN_FALLBACK;
         return -1;
     }
     if (!got_response) {

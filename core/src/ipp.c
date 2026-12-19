@@ -110,10 +110,19 @@ int kp_ipp_get_attributes_path(const char *ip, const char *path, int timeout_ms,
 {
     if (!ip || !out)
         return -1;
-    const char *paths[] = {path, "/ipp/print", "/ipp", "/"};
+    char norm[160] = "";
+    const char *first = NULL;
+    if (path && *path) {
+        if (path[0] == '/')
+            snprintf(norm, sizeof norm, "%s", path);
+        else
+            snprintf(norm, sizeof norm, "/%s", path);
+        first = norm;
+    }
+    const char *paths[] = {first, "/ipp/print", "/ipp", "/"};
     long long deadline = kp_now_ms() + (timeout_ms > 0 ? timeout_ms : 4000);
     for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
-        if (!paths[i] || !*paths[i] || (i && path && !strcmp(paths[i], path)))
+        if (!paths[i] || !*paths[i] || (i && first && !strcmp(paths[i], first)))
             continue;
         int left = (int)(deadline - kp_now_ms());
         if (left <= 0) break;

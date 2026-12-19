@@ -66,7 +66,7 @@ enum PaperSize {
         if (paper.ippMediaName == name) return paper;
       }
     }
-    return sizes.isEmpty && mediaDefault.isEmpty ? this : null;
+    return sizes.isEmpty ? this : null;
   }
 
   /// 打印时 PWG 页头用的宽高比，便于核对。

@@ -90,7 +90,7 @@ static size_t urf_encode_scaled(const uint8_t *plane, int w, int h, int dpi,
     memset(ph, 0, sizeof ph);
     ph[0] = bpp;
     ph[1] = colorspace;
-    ph[2] = duplex ? 1 : 0;
+    ph[2] = duplex ? 3 : 1;
     ph[3] = 3;
     put_be32(ph + 12, (uint32_t)ow);
     put_be32(ph + 16, (uint32_t)oh);

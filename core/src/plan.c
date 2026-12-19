@@ -33,6 +33,7 @@ void kp_plan_print(const kp_device_profile_t *caps, uint8_t protocol,
         if (eff & KP_FMT_PCL5) add(out, KP_FMT_PCL5, KP_TRANSPORT_RAW);
         if (eff & KP_FMT_PCL6) add(out, KP_FMT_PCL6, KP_TRANSPORT_RAW);
         if (eff & KP_FMT_PS)   add(out, KP_FMT_PS, KP_TRANSPORT_RAW);
+        if (eff & KP_FMT_PDF)  add(out, KP_FMT_PDF, KP_TRANSPORT_RAW);
         if (eff & KP_FMT_URF)  add(out, KP_FMT_URF, KP_TRANSPORT_RAW);
         if (eff & KP_FMT_PWG)  add(out, KP_FMT_PWG, KP_TRANSPORT_RAW);
     }
@@ -40,6 +41,7 @@ void kp_plan_print(const kp_device_profile_t *caps, uint8_t protocol,
         if (eff & KP_FMT_PCL5) add(out, KP_FMT_PCL5, KP_TRANSPORT_LPD);
         if (eff & KP_FMT_PCL6) add(out, KP_FMT_PCL6, KP_TRANSPORT_LPD);
         if (eff & KP_FMT_PS)   add(out, KP_FMT_PS, KP_TRANSPORT_LPD);
+        if (eff & KP_FMT_PDF)  add(out, KP_FMT_PDF, KP_TRANSPORT_LPD);
         if (eff & KP_FMT_URF)  add(out, KP_FMT_URF, KP_TRANSPORT_LPD);
         if (eff & KP_FMT_PWG)  add(out, KP_FMT_PWG, KP_TRANSPORT_LPD);
     }

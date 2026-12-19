@@ -540,6 +540,24 @@ static status_t _validate_job(const ifc_print_job_t *this_p, wprint_job_params_t
     return result;
 }
 
+static void record_early_response(ipp_print_job_t *ipp_job) {
+    if (ipp_job->status == HTTP_STATUS_OK) {
+        ipp_t *response = cupsGetResponse(ipp_job->http, ipp_job->http_resource);
+        if (response != NULL) {
+            ipp_status_t st = (ipp_status_t)ippGetStatusCode(response);
+            record_status((int)st, (int)httpGetStatus(ipp_job->http));
+            pthread_mutex_lock(&g_status_lock);
+            g_got_response = 1;
+            pthread_mutex_unlock(&g_status_lock);
+            ippDelete(response);
+            return;
+        }
+        record_status((int)cupsLastError(), (int)httpGetStatus(ipp_job->http));
+        return;
+    }
+    record_status(-1, (int)ipp_job->status);
+}
+
 static status_t _start_job(const ifc_print_job_t *this_p, const wprint_job_params_t *job_params,
         const printer_capabilities_t *printer_caps) {
     LOGD("_start_job: Enter");
@@ -554,7 +572,11 @@ static status_t _start_job(const ifc_print_job_t *this_p, const wprint_job_param
         httpSetDefaultField(ipp_job->http, HTTP_FIELD_USER_AGENT, ipp_job->useragent);
     }
     ipp_job->status = cupsSendRequest(ipp_job->http, request, ipp_job->http_resource, 0);
-    record_status(-1, ipp_job->status);
+    if (ipp_job->status != HTTP_CONTINUE) {
+        record_early_response(ipp_job);
+    } else {
+        record_status(-1, (int)ipp_job->status);
+    }
     ippDelete(request);
     return ipp_job->status == HTTP_CONTINUE ? OK : ERROR;
 }
@@ -583,7 +605,7 @@ static int _send_data(const ifc_print_job_t *this_p, const char *buffer, size_t 
         pthread_mutex_unlock(&g_status_lock);
         ipp_job->status = cupsWriteRequestData(ipp_job->http, buffer, length);
         if (ipp_job->status != HTTP_CONTINUE) {
-            record_status(-1, (int)httpGetStatus(ipp_job->http));
+            record_early_response(ipp_job);
         }
     }
     return ((ipp_job->status == HTTP_CONTINUE) ? length : (int) ERROR);
