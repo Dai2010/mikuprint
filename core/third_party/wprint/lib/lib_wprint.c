@@ -189,6 +189,7 @@ static _job_queue_t _job_queue[_MAX_SPOOLED_JOBS];
 static msg_q_id _msgQ;
 
 static pthread_t _job_status_tid;
+static int _job_status_started = 0;
 static pthread_t _job_tid;
 
 static pthread_mutex_t _q_lock;
@@ -512,12 +513,14 @@ static int _recycle_handle(wJob_t job_handle) {
  * Stops the job status thread if it exists
  */
 static int _stop_status_thread(_job_queue_t *jq) {
-    if (!pthread_equal(_job_status_tid, pthread_self()) && (jq && jq->status_ifc)) {
+    if (_job_status_started && !pthread_equal(_job_status_tid, pthread_self()) &&
+        (jq && jq->status_ifc)) {
         (jq->status_ifc->stop)(jq->status_ifc);
         _unlock();
         pthread_join(_job_status_tid, 0);
         _lock();
         _job_status_tid = pthread_self();
+        _job_status_started = 0;
         return OK;
     } else {
         return ERROR;
@@ -733,8 +736,11 @@ static int _start_status_thread(_job_queue_t *jq) {
     pthread_sigmask(SIG_SETMASK, &allsig, &oldsig);
 #endif // CHECK_PTHREAD_SIGMASK_STATUS
     if (result == OK) {
+        _job_status_started = 0;
         result = pthread_create(&_job_status_tid, 0, _job_status_thread, jq);
-        if ((result == ERROR) && (_job_status_tid != pthread_self())) {
+        if (result == OK) {
+            _job_status_started = 1;
+        } else if (_job_status_tid != pthread_self()) {
 #if USE_PTHREAD_CANCEL
             pthread_cancel(_job_status_tid);
 #else // else USE_PTHREAD_CANCEL
