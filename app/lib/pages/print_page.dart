@@ -64,6 +64,14 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
   static const _barColor = Color(0xFF2F6BEA);
   static const _barDisabled = Color(0xFF1B3366);
 
+  /// 黑白预览滤镜：与 C 核心 299/587/114 灰度权重保持一致。
+  static const ColorFilter _monoFilter = ColorFilter.matrix(<double>[
+    0.299, 0.587, 0.114, 0, 0,
+    0.299, 0.587, 0.114, 0, 0,
+    0.299, 0.587, 0.114, 0, 0,
+    0,     0,     0,     1, 0,
+  ]);
+
   @override
   void initState() {
     super.initState();
@@ -347,12 +355,14 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     await PrintTrace.log('文件 ${_isImage ? "图片" : "PDF"} '
         '${_path!.split("/").last} pages=$_pageCount 选中=${pages.join(",")}');
     await PrintTrace.log('选项 paper=${_opts.paper.label}(${_opts.paper.width300}x'
-        '${_opts.paper.height300}) color=${_opts.color.name} '
+        '${_opts.paper.height300}) scale=${_opts.scaleMode.name} '
+        'margin=${_opts.marginMode.name} color=${_opts.color.name} '
         'sides=${_opts.sides.name} perSheet=${_opts.pagesPerSheet} '
         'copies=${_opts.copies} duplexCap=${p.duplex.name}');
     await PrintTrace.log('设备 ${p.ip} model=${p.model} '
         'formats=${p.formats.join("/")} proto=${p.preferredProtocol} '
-        'usable=${p.usableProtocols} state=${p.state} (${p.runState})');
+        'usable=${p.usableProtocols} res=${p.resolutions.join(",")} '
+        'state=${p.state} (${p.runState})');
 
     try {
       if (_passthroughEligible(pages) && await _sendOriginalPdf()) return;
@@ -374,8 +384,18 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     }
   }
 
-  /// PDF 直通的条件：设备自述收 PDF、一面一页、全选、版面对得上，
-  /// 且不是「彩色机上强制黑白」—— 原文件没法替用户改色改版。
+  /// 光栅化输出分辨率：优先 300 dpi（兼顾清晰度与移动端内存）；
+  /// 若打印机只支持 360 dpi 等接近值则对齐，600 dpi 机型由 C 层自动流式放大铺满。
+  int _preferredPrintDpi() {
+    final res = widget.printer.resolutions;
+    if (res.isEmpty || res.contains(300)) return 300;
+    final mid = res.where((r) => r >= 300 && r <= 360).toList()..sort();
+    if (mid.isNotEmpty) return mid.first;
+    return 300;
+  }
+
+  /// PDF 直通的条件：设备自述收 PDF、一面一页、全选、每页物理尺寸与所选纸型一致，
+  /// 非铺满裁切模式，且不是「彩色机上强制黑白」—— 原文件没法替用户改色改版。
   bool _passthroughEligible(List<int> pages) {
     final p = widget.printer;
     final doc = _doc;
@@ -384,11 +404,11 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     if (!p.formats.contains('PDF')) return false;
     if (_opts.pagesPerSheet != 1) return false;
     if (_opts.sides == SidesMode.manualDuplex) return false;
+    if (_opts.scaleMode == ScaleMode.fill) return false;
     if (pages.length != _pageCount) return false;
     if (_opts.color == ColorMode.mono && p.color == ColorCapability.color) return false;
-    final paper = _opts.paper.aspect;
     for (final pg in doc.pages) {
-      if ((pg.width / pg.height - paper).abs() > 0.03) return false;
+      if (!_opts.paper.matchesPdfSize(pg.width, pg.height)) return false;
     }
     return true;
   }
@@ -404,7 +424,8 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     }
     final bytes = await File(_path!).readAsBytes();
     await PrintTrace.log('直通 PDF ${bytes.length}B mime=application/pdf '
-        'copies=${_opts.copies}');
+        'media=${_opts.paper.ippMediaName} scale=${_opts.scaleMode.name} '
+        'borderless=${_opts.isBorderless} copies=${_opts.copies}');
     final clock = Stopwatch()..start();
     final err = await MikuPrintCore.printDocumentInBackground(
       ip: widget.printer.ip,
@@ -412,6 +433,9 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
       data: bytes,
       copies: _opts.copies,
       duplex: _opts.sides == SidesMode.autoDuplex ? 1 : 0,
+      media: _opts.paper.ippMediaName,
+      scaleMode: _opts.nativeScaleMode,
+      borderless: _opts.isBorderless,
     );
     await PrintTrace.log('直通返回 err=${err ?? "-"} ${clock.elapsedMilliseconds}ms');
     if (err == null) {
@@ -439,6 +463,8 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     // 拼版时「一张纸」才是双面的单位，手动双面的翻纸顺序不适用。
     final manual = _opts.pagesPerSheet <= 1 && _opts.sides == SidesMode.manualDuplex;
     final plan = manual ? planManualDuplex(pages) : null;
+    final dpi = _preferredPrintDpi();
+    final autoDuplex = !manual && _opts.sides == SidesMode.autoDuplex;
 
     // 背面第二遍里的 null 是占位空白页：奇数页时靠它把纸叠对齐，
     // 不能当「没有页」过滤掉，否则每张纸的背面都会错位一张。
@@ -476,6 +502,65 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
         final back = planManualDuplexBack(pages);
         passSheets = _sheetsOf(back);
       }
+
+      // 自动双面且多面时，把整批页面合进同一个多页作业，打印机才能正反翻面。
+      if (autoDuplex && passSheets.length > 1) {
+        final rendered = <Uint8List>[];
+        var sheetW = 0;
+        var sheetH = 0;
+        for (var i = 0; i < passSheets.length; i++) {
+          final sheet = passSheets[i];
+          final label = sheet.map((e) => e?.toString() ?? '空白').join('/');
+          if (mounted) {
+            setState(() {
+              _stage = '排版 $label';
+              _progress = ((i + 0.5) / passSheets.length) * 0.5;
+            });
+          }
+          final sheetClock = Stopwatch()..start();
+          final raster = await _renderSheet(sheet, dpi: dpi);
+          sheetW = raster.$2;
+          sheetH = raster.$3;
+          rendered.add(raster.$1);
+          await PrintTrace.log('排版完成 $label '
+              '${raster.$2}x${raster.$3} ${raster.$1.length}B '
+              '${sheetClock.elapsedMilliseconds}ms');
+        }
+        if (mounted) {
+          setState(() {
+            _stage = '发送双面作业 (${rendered.length} 面)';
+            _progress = 0.65;
+          });
+        }
+        final sendClock = Stopwatch()..start();
+        await PrintTrace.log(
+            '多页双面送印 ${rendered.length}面 copies=${_opts.copies} '
+            'usable=${widget.printer.usableProtocols} '
+            'fmts=0x${_formatsMask().toRadixString(16)} dpi=$dpi '
+            'media=${_opts.paper.ippMediaName} color=${_opts.color == ColorMode.color}');
+        final err = await MikuPrintCore.printPagesInBackground(
+          ip: widget.printer.ip,
+          protocol: widget.printer.usableProtocols,
+          formats: _formatsMask(),
+          pages: rendered,
+          width: sheetW,
+          height: sheetH,
+          dpi: dpi,
+          copies: _opts.copies,
+          duplex: 1,
+          color: _opts.color == ColorMode.color,
+          media: _opts.paper.ippMediaName,
+          scaleMode: _opts.nativeScaleMode,
+          borderless: _opts.isBorderless,
+        );
+        await PrintTrace.log(
+            '多页双面返回 err=${err ?? "-"} ${sendClock.elapsedMilliseconds}ms');
+        if (err != null) throw Exception(err);
+        done += passSheets.length * _opts.copies;
+        if (mounted) setState(() => _progress = done / total);
+        continue;
+      }
+
       for (final sheet in passSheets) {
         final label = sheet.map((e) => e?.toString() ?? '空白').join('/');
         if (mounted) {
@@ -485,7 +570,7 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
           });
         }
         final sheetClock = Stopwatch()..start();
-        final raster = await _renderSheet(sheet);
+        final raster = await _renderSheet(sheet, dpi: dpi);
         await PrintTrace.log('排版完成 $label '
             '${raster.$2}x${raster.$3} ${raster.$1.length}B '
             '${sheetClock.elapsedMilliseconds}ms');
@@ -499,8 +584,9 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
           final sendClock = Stopwatch()..start();
           await PrintTrace.log(
               '送印 ${done + 1}/$total usable=${widget.printer.usableProtocols} '
-              'fmts=0x${_formatsMask().toRadixString(16)} dpi=300 '
-              'duplex=${!manual && _opts.sides == SidesMode.autoDuplex ? 1 : 0} '
+              'fmts=0x${_formatsMask().toRadixString(16)} dpi=$dpi '
+              'media=${_opts.paper.ippMediaName} '
+              'duplex=${autoDuplex ? 1 : 0} '
               'color=${_opts.color == ColorMode.color}');
           final err = await MikuPrintCore.printInBackground(
             ip: widget.printer.ip,
@@ -511,9 +597,12 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
             rgba: raster.$1,
             width: raster.$2,
             height: raster.$3,
-            dpi: 300,
-            duplex: !manual && _opts.sides == SidesMode.autoDuplex ? 1 : 0,
+            dpi: dpi,
+            duplex: autoDuplex ? 1 : 0,
             color: _opts.color == ColorMode.color,
+            media: _opts.paper.ippMediaName,
+            scaleMode: _opts.nativeScaleMode,
+            borderless: _opts.isBorderless,
           );
           await PrintTrace.log(
               '送印返回 err=${err ?? "-"} ${sendClock.elapsedMilliseconds}ms');
@@ -541,36 +630,65 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     return out;
   }
 
-  /// 单页渲染成 ui.Image，宽度取目标像素（缓存按 100 px 归档）。
-  /// 超过 800 px 的按需现渲现弃，不留在缓存里。
-  Future<ui.Image?> _pageImage(int pageNo, int targetW, {bool cache = true}) {
-    final bucket = (targetW / 100).ceil() * 100;
-    final key = '$pageNo@$bucket';
-    if (!cache || bucket >= 800) return _renderPageImage(pageNo, bucket);
-    return _pageCache.putIfAbsent(key, () => _renderPageImage(pageNo, bucket));
+  /// 单页渲染成 ui.Image，返回 (图片, 是否已存入缓存)。
+  /// 未存入缓存的位图由调用方负责释放，避免高分辨率预览泄漏显存/内存。
+  Future<(ui.Image?, bool)> _pageImage(
+    int pageNo,
+    int targetW,
+    int targetH, {
+    bool cache = true,
+  }) async {
+    final bw = ((targetW / 100).ceil() * 100).clamp(100, 4096);
+    final bh = ((targetH / 100).ceil() * 100).clamp(100, 4096);
+    final shouldCache = cache && bw < 800 && bh < 1200;
+    if (!shouldCache) {
+      final img = await _renderPageImage(pageNo, bw, bh);
+      return (img, false);
+    }
+    final key = '$pageNo@${bw}x$bh';
+    final img =
+        await _pageCache.putIfAbsent(key, () => _renderPageImage(pageNo, bw, bh));
+    return (img, true);
   }
 
-  Future<ui.Image?> _renderPageImage(int pageNo, int bucket) async {
-      if (_isImage) {
-        final bytes = await File(_path!).readAsBytes();
-        final codec = await ui.instantiateImageCodec(bytes, targetWidth: bucket);
+  Future<ui.Image?> _renderPageImage(int pageNo, int maxW, int maxH) async {
+    if (_isImage) {
+      final bytes = await File(_path!).readAsBytes();
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      ui.ImageDescriptor? descriptor;
+      ui.Codec? codec;
+      try {
+        descriptor = await ui.ImageDescriptor.encoded(buffer);
+        final srcW = descriptor.width;
+        final srcH = descriptor.height;
+        if (srcW <= 0 || srcH <= 0) return null;
+        final (tw, th) = _fitPageSize(srcH / srcW, maxW, maxH);
+        codec = await descriptor.instantiateCodec(
+          targetWidth: tw,
+          targetHeight: th,
+        );
         return (await codec.getNextFrame()).image;
+      } finally {
+        codec?.dispose();
+        descriptor?.dispose();
+        buffer.dispose();
       }
-      final doc = _doc;
-      if (doc == null || pageNo < 1 || pageNo > doc.pages.length) return null;
-      final page = doc.pages[pageNo - 1];
-      final (w, h) = _fitPageSize(page.height / page.width, bucket, 20000);
-      final img = await _renderPageAtSize(page, w, h);
-      if (img == null) return null;
-      final completer = Completer<ui.Image>();
-      ui.decodeImageFromPixels(
-        img.pixels,
-        img.width,
-        img.height,
-        ui.PixelFormat.rgba8888,
-        completer.complete,
-      );
-      return completer.future;
+    }
+    final doc = _doc;
+    if (doc == null || pageNo < 1 || pageNo > doc.pages.length) return null;
+    final page = doc.pages[pageNo - 1];
+    final (w, h) = _fitPageSize(page.height / page.width, maxW, maxH);
+    final img = await _renderPageAtSize(page, w, h);
+    if (img == null) return null;
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      img.pixels,
+      img.width,
+      img.height,
+      ui.PixelFormat.rgba8888,
+      completer.complete,
+    );
+    return completer.future;
   }
 
   /// 把一组页拼到一张纸上（预览与出墨共用这一套几何）。
@@ -578,36 +696,84 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
   Future<ui.Image?> _composeSheet(List<int?> group, int w, int h,
       {bool forPrint = false}) async {
     final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()));
+    final sheetRect = Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble());
+    final canvas = Canvas(recorder, sheetRect);
     canvas.drawRect(
-      Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+      sheetRect,
       Paint()..color = const Color(0xFFFFFFFF),
     );
 
     final used = <ui.Image>[];
     final slots = _opts.pagesPerSheet <= 0 ? 1 : _opts.pagesPerSheet;
-    final cells = SheetLayout.cells(Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), slots);
+    final content = SheetLayout.contentArea(
+      Size(w.toDouble(), h.toDouble()),
+      _opts.paper,
+      _opts.marginMode,
+    );
+    final gutter = slots > 1 ? w * 0.015 : 0.0;
+    final cells = SheetLayout.cells(content, slots, gutter: gutter);
+
     for (var i = 0; i < group.length && i < cells.length; i++) {
       final pageNo = group[i];
       if (pageNo == null) continue;
       final cell = cells[i];
-      final img = await _pageImage(pageNo, cell.width.round(), cache: !forPrint);
+
+      Size? srcPt;
+      if (!_isImage && _doc != null && pageNo >= 1 && pageNo <= _doc!.pages.length) {
+        final pg = _doc!.pages[pageNo - 1];
+        srcPt = Size(pg.width, pg.height);
+      }
+
+      // 铺满模式时按长边留足解码分辨率，避免裁切放大后发虚。
+      var reqW = cell.width.round();
+      var reqH = cell.height.round();
+      if (_opts.scaleMode == ScaleMode.fill) {
+        final edge = math.max(reqW, reqH);
+        reqW = edge;
+        reqH = edge;
+      }
+
+      final (img, isCached) =
+          await _pageImage(pageNo, reqW, reqH, cache: !forPrint);
       if (img == null) {
         // 预览可以少一页，出墨不行：缺页会静默印出一份内容不全的文档。
         if (forPrint) throw Exception('第 $pageNo 页排版失败');
         continue;
       }
       final src = Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble());
+      final dst = SheetLayout.place(
+        srcPx: Size(img.width.toDouble(), img.height.toDouble()),
+        cell: cell,
+        mode: _opts.scaleMode,
+        srcPt: srcPt,
+        paper: _opts.paper,
+        sheetWidthPx: w.toDouble(),
+      );
+      canvas.save();
+      canvas.clipRect(cell);
       canvas.drawImageRect(
         img,
         src,
-        SheetLayout.fit(Size(img.width.toDouble(), img.height.toDouble()), cell),
+        dst,
         Paint()
           ..filterQuality = FilterQuality.high
           ..isAntiAlias = true,
       );
-      // 出墨路径的大图不进缓存，等整张画完再放，避免整份文档堆在内存里。
-      if (forPrint) used.add(img);
+      canvas.restore();
+
+      // 任何未入缓存的临时位图都必须在整张画完后释放，防止内存泄漏。
+      if (!isCached) used.add(img);
+    }
+
+    // 预览模式下标出标准安全边距线，直观反映实打边距范围（出墨时不画）。
+    if (!forPrint && _opts.marginMode == MarginMode.standard) {
+      canvas.drawRect(
+        content,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = (w / 900.0).clamp(0.8, 1.8)
+          ..color = const Color(0x24000000),
+      );
     }
 
     final pic = recorder.endRecording();
@@ -715,53 +881,6 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
       );
     }
 
-    // 文档本来就是 A4、纸型也是 A4 时，排版是恒等变换 —— 直接给矢量预览，
-    // 别走「渲染成位图再贴一次」那条路，贴一次就糊一次。
-    final doc = _doc;
-    if (!_isImage && doc != null && doc.pages.isNotEmpty && _opts.pagesPerSheet <= 1) {
-      final p0 = doc.pages.first;
-      final srcAspect = p0.width / p0.height;
-      final paperAspect = _opts.paper.width300 / _opts.paper.height300;
-      if ((srcAspect - paperAspect).abs() < 0.02) {
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Container(
-                  decoration: const BoxDecoration(
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black54,
-                        blurRadius: 16,
-                        offset: Offset(0, 6),
-                      ),
-                    ],
-                  ),
-                  child: PdfViewer.file(_path!),
-                ),
-              ),
-            ),
-            if (_error != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: Container(
-                  color: Colors.black87,
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    _error!,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: MikuColors.warn, fontSize: 13),
-                  ),
-                ),
-              ),
-          ],
-        );
-      }
-    }
-
     // 预览按屏幕实际像素渲染，别拿固定的 900 px 去拉伸。
     final mq = MediaQuery.of(context);
     final pw = (mq.size.width * mq.devicePixelRatio).clamp(720, 1600).round();
@@ -770,7 +889,7 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     final sheets = _sheetsOf(_pagesToPrint);
     final idx = _previewSheetIndex.clamp(0, sheets.length - 1).toInt();
     final key =
-        '${_path}|${_pagesToPrint.join(',')}|${_opts.pagesPerSheet}|${_opts.paper.index}|$_pageCount|$pw|$idx';
+        '${_path}|${_pagesToPrint.join(',')}|${_opts.pagesPerSheet}|${_opts.paper.index}|${_opts.scaleMode.index}|${_opts.marginMode.index}|$_pageCount|$pw|$idx';
     if (_previewKey != key) {
       final stale = _previewFuture;
       if (stale != null) stale.then((i) => i?.dispose());
@@ -811,11 +930,20 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
                         child: InteractiveViewer(
                           minScale: 1,
                           maxScale: 5,
-                          child: RawImage(
-                            image: img,
-                            fit: BoxFit.contain,
-                            filterQuality: FilterQuality.high,
-                          ),
+                          child: _opts.color == ColorMode.mono
+                              ? ColorFiltered(
+                                  colorFilter: _monoFilter,
+                                  child: RawImage(
+                                    image: img,
+                                    fit: BoxFit.contain,
+                                    filterQuality: FilterQuality.high,
+                                  ),
+                                )
+                              : RawImage(
+                                  image: img,
+                                  fit: BoxFit.contain,
+                                  filterQuality: FilterQuality.high,
+                                ),
                         ),
                       ),
                     ),
@@ -905,6 +1033,8 @@ class _PrintPageState extends State<PrintPage> with SingleTickerProviderStateMix
     final p = widget.printer;
     final summary = [
       _opts.paper.label,
+      if (_opts.scaleMode != ScaleMode.fit) _opts.scaleLabel,
+      if (_opts.marginMode == MarginMode.borderless) _opts.marginLabel,
       _opts.colorLabel,
       if (_opts.pagesPerSheet > 1) '${_opts.pagesPerSheet}页/面',
       _opts.sidesLabel,

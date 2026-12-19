@@ -201,14 +201,16 @@ media_size_t kp_wprint_media_for_pixels(int w, int h, int dpi)
     return ISO_A4;
 }
 
-int kp_wprint_encode_rgba(uint32_t fmt, const uint8_t *rgba, int width, int height,
-                          int dpi, int copies, int duplex, int color, kp_buf_t *out)
+int kp_wprint_encode_pages(uint32_t fmt, const uint8_t *const *pages, int page_count,
+                           int width, int height, int dpi, int copies, int duplex,
+                           int color, const char *media_name, kp_buf_t *out)
 {
-    (void)copies;
-    if (!rgba || !out || width <= 0 || height <= 0)
+    if (!pages || page_count <= 0 || !out || width <= 0 || height <= 0)
         return -1;
     if (dpi <= 0)
         dpi = 300;
+    if (copies <= 0)
+        copies = 1;
     if (fmt != KP_FMT_PWG && fmt != KP_FMT_PCLM)
         return -1;
 
@@ -228,7 +230,10 @@ int kp_wprint_encode_rgba(uint32_t fmt, const uint8_t *rgba, int width, int heig
     job.num_components = 3;
     job.strip_height = 64;
 
-    media_size_t media = kp_wprint_media_for_pixels(width, height, dpi);
+    media_size_t media = ISO_A4;
+    if (!media_name || !*media_name || ipp_find_media_size(media_name, &media) < 0)
+        media = kp_wprint_media_for_pixels(width, height, dpi);
+
     wJob_t h = enc->start_job(1, &job, media, MEDIA_AUTO, dpi,
                               duplex ? DUPLEX_MODE_BOOK : DUPLEX_MODE_NONE,
                               DUPLEX_DRY_TIME_NORMAL,
@@ -237,45 +242,60 @@ int kp_wprint_encode_rgba(uint32_t fmt, const uint8_t *rgba, int width, int heig
     if (h == _WJOBH_NONE || mem.failed)
         return -1;
 
-    int page = enc->start_page(&job, width, height);
-    if (page == ERROR) {
-        enc->end_job(&job);
-        return -1;
-    }
-
     size_t row_bytes = (size_t)width * 3;
     size_t strip_bytes = (size_t)job.strip_height * row_bytes;
     uint8_t *strip = malloc(strip_bytes);
     if (!strip) {
-        enc->end_page(&job, page);
         enc->end_job(&job);
         return -1;
     }
 
     int rc = 0;
-    for (int y0 = 0; y0 < height && rc == 0; y0 += job.strip_height) {
-        int rows = height - y0;
-        if (rows > job.strip_height)
-            rows = job.strip_height;
-        memset(strip, 0xFF, strip_bytes);
-        for (int r = 0; r < rows; r++) {
-            const uint8_t *src = rgba + (size_t)(y0 + r) * width * 4;
-            uint8_t *dst = strip + (size_t)r * row_bytes;
-            for (int x = 0; x < width; x++) {
-                dst[x * 3 + 0] = src[x * 4 + 0];
-                dst[x * 3 + 1] = src[x * 4 + 1];
-                dst[x * 3 + 2] = src[x * 4 + 2];
+    for (int c = 0; c < copies && rc == 0; c++) {
+        for (int p = 0; p < page_count && rc == 0; p++) {
+            const uint8_t *rgba = pages[p];
+            if (!rgba) {
+                rc = -1;
+                break;
             }
+            int page = enc->start_page(&job, width, height);
+            if (page == ERROR) {
+                rc = -1;
+                break;
+            }
+            for (int y0 = 0; y0 < height && rc == 0; y0 += job.strip_height) {
+                int rows = height - y0;
+                if (rows > job.strip_height)
+                    rows = job.strip_height;
+                memset(strip, 0xFF, strip_bytes);
+                for (int r = 0; r < rows; r++) {
+                    const uint8_t *src = rgba + (size_t)(y0 + r) * width * 4;
+                    uint8_t *dst = strip + (size_t)r * row_bytes;
+                    for (int x = 0; x < width; x++) {
+                        dst[x * 3 + 0] = src[x * 4 + 0];
+                        dst[x * 3 + 1] = src[x * 4 + 1];
+                        dst[x * 3 + 2] = src[x * 4 + 2];
+                    }
+                }
+                if (enc->print_swath(&job, (char *)strip, y0, rows, (int)row_bytes) == ERROR)
+                    rc = -1;
+                if (mem.failed)
+                    rc = -1;
+            }
+            enc->end_page(&job, page);
         }
-        if (enc->print_swath(&job, (char *)strip, y0, rows, (int)row_bytes) == ERROR)
-            rc = -1;
-        if (mem.failed)
-            rc = -1;
     }
     free(strip);
-    enc->end_page(&job, page);
     enc->end_job(&job);
     return rc;
+}
+
+int kp_wprint_encode_rgba(uint32_t fmt, const uint8_t *rgba, int width, int height,
+                          int dpi, int copies, int duplex, int color, kp_buf_t *out)
+{
+    const uint8_t *pages[1] = { rgba };
+    return kp_wprint_encode_pages(fmt, pages, 1, width, height, dpi,
+                                  copies, duplex, color, NULL, out);
 }
 
 int kp_wprint_dump(const char *path, const char *fmt, const uint8_t *rgba,
